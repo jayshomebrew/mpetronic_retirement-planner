@@ -1,3 +1,16 @@
+/**
+ * Reads a typed or pasted number, ignoring dollar signs, thousands separators and spaces. Parentheses
+ * mean negative, as on financial statements. Returns null when the text is empty or not a number.
+ */
+export function parseNumberText(text: string): number | null {
+  let cleaned = text.replace(/[$,\s]/g, '');
+  const parenthesized = /^\((.*)\)$/.exec(cleaned);
+  if (parenthesized) cleaned = `-${parenthesized[1]}`;
+  if (cleaned === '') return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
 /** Decimal places shown for the Monte Carlo success rate. Two places resolve a single failed trial out of 5,000 (0.02%). */
 export const SUCCESS_RATE_DECIMALS = 2;
 

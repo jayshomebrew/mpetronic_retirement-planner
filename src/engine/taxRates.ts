@@ -30,6 +30,16 @@ export const STATUTORY_NIIT_THRESHOLD_MFJ = 250000;
 /**
  * Social Security Taxability Statutory Constants (IRC Section 86)
  */
+/** Provisional income is other income plus this share of the Social Security benefit. */
+export const STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE = 0.5;
+/** Share of benefits that becomes taxable between the base amount and the additional amount. */
+export const STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION = 0.5;
+/** Provisional income above which benefits start to be taxable (not inflation indexed). */
+export const STATUTORY_SS_BASE_AMOUNT_SINGLE = 25000;
+export const STATUTORY_SS_BASE_AMOUNT_MFJ = 32000;
+/** Provisional income above which up to 85% of benefits is taxable (not inflation indexed). */
+export const STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE = 34000;
+export const STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ = 44000;
 export const STATUTORY_MAX_TAXABLE_SS_PORTION = 0.85;
 export const STATUTORY_SS_TORPEDO_MULTIPLIER = 1 + STATUTORY_MAX_TAXABLE_SS_PORTION; // 1.85
 

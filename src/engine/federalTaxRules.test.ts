@@ -2,6 +2,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import {
   FED_YEAR_RULES,
   FederalYearRules,
+  IRMAA_TIERS_BY_YEAR,
+  getIrmaaTables,
   federalIndexFactor,
   getFederalIndexing,
   getFederalRules,
@@ -244,5 +246,58 @@ describe('Medicare standard amounts by year', () => {
     } finally {
       delete MEDICARE_STANDARD_AMOUNTS_BY_YEAR[2028];
     }
+  });
+});
+
+describe('IRMAA tables by year', () => {
+  const years = Object.keys(IRMAA_TIERS_BY_YEAR).map(Number).sort((a, b) => a - b);
+  const latestYear = years[years.length - 1];
+  const STATUSES = ['mfj', 'single'] as const;
+
+  it('keeps every year well formed: rising limits, rising surcharges, no surcharge in tier 0, open top tier', () => {
+    for (const year of years) {
+      for (const status of STATUSES) {
+        const tiers = IRMAA_TIERS_BY_YEAR[year][status];
+        expect(tiers[0].partBSurcharge + tiers[0].partDSurcharge).toBe(0);
+        expect(tiers[tiers.length - 1].limit).toBe(Infinity);
+        tiers.forEach((tier, index) => {
+          expect(tier.tierNumber).toBe(index);
+          if (index === 0) return;
+          expect(tier.limit).toBeGreaterThan(tiers[index - 1].limit);
+          expect(tier.partBSurcharge).toBeGreaterThan(tiers[index - 1].partBSurcharge);
+          expect(tier.partDSurcharge).toBeGreaterThan(tiers[index - 1].partDSurcharge);
+        });
+      }
+    }
+  });
+
+  it('has joint limits above single limits in each tier', () => {
+    for (const year of years) {
+      const { mfj, single } = IRMAA_TIERS_BY_YEAR[year];
+      mfj.slice(0, -1).forEach((tier, index) => expect(tier.limit).toBeGreaterThan(single[index].limit));
+    }
+  });
+
+  it('uses the table for the premium year when one is published', () => {
+    const lookup = getIrmaaTables(latestYear);
+    expect(lookup.tableYear).toBe(latestYear);
+    expect(lookup.isEarlierYearTable).toBe(false);
+    expect(lookup.tiers).toBe(IRMAA_TIERS_BY_YEAR[latestYear]);
+  });
+
+  it('falls back to the latest table and flags it when the premium year is not published', () => {
+    const lookup = getIrmaaTables(latestYear + 2);
+    expect(lookup.tableYear).toBe(latestYear);
+    expect(lookup.isEarlierYearTable).toBe(true);
+  });
+
+  it('uses the earliest table, without flagging it, for a year before any table', () => {
+    const lookup = getIrmaaTables(years[0] - 5);
+    expect(lookup.tableYear).toBe(years[0]);
+    expect(lookup.isEarlierYearTable).toBe(false);
+  });
+
+  it('keeps the federal rules entry for a year pointing at that year\'s table', () => {
+    expect(getFederalRules(years[0]).irmaaTiers).toBe(IRMAA_TIERS_BY_YEAR[years[0]]);
   });
 });

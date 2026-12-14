@@ -4,6 +4,7 @@ import { ActiveViewType } from '../components/SidebarNavigation';
 export const VALID_VIEWS: Set<ActiveViewType> = new Set([
   'overview',
   'taxable-income',
+  'tax-worksheet',
   'lookback-ledger',
   'monte-carlo',
   'compare',

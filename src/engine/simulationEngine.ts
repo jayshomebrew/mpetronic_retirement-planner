@@ -5,6 +5,13 @@ import {
   CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
   STATUTORY_NIIT_THRESHOLD_SINGLE,
   STATUTORY_NIIT_THRESHOLD_MFJ,
+  STATUTORY_MAX_TAXABLE_SS_PORTION,
+  STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ,
+  STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE,
+  STATUTORY_SS_BASE_AMOUNT_MFJ,
+  STATUTORY_SS_BASE_AMOUNT_SINGLE,
+  STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION,
+  STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE,
   getIRSUniformLifetimeFactor,
   getTargetPresetInfo,
   presetIndexFactor,
@@ -136,30 +143,32 @@ export function calculateTaxableSS(
   isSingle: boolean
 ): number {
   if (totalSS <= 0) return 0;
-  
-  const provisionalIncome = otherAGI + (totalSS * 0.5);
-  
+
+  const provisionalIncome = otherAGI + totalSS * STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE;
+  const { baseAmount, additionalAmount } = getSocialSecurityTaxabilityBases(isSingle);
+  const firstTierWidth = additionalAmount - baseAmount;
+  const firstTierShare = STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION;
+
   let taxableSS = 0;
-  if (isSingle) {
-    if (provisionalIncome <= 25000) {
-      taxableSS = 0;
-    } else if (provisionalIncome <= 34000) {
-      taxableSS = Math.min(0.5 * totalSS, 0.5 * (provisionalIncome - 25000));
-    } else {
-      const base = Math.min(4500, 0.5 * Math.min(totalSS, 9000));
-      taxableSS = Math.min(0.85 * totalSS, base + 0.85 * (provisionalIncome - 34000));
-    }
+  if (provisionalIncome <= baseAmount) {
+    taxableSS = 0;
+  } else if (provisionalIncome <= additionalAmount) {
+    taxableSS = Math.min(firstTierShare * totalSS, firstTierShare * (provisionalIncome - baseAmount));
   } else {
-    if (provisionalIncome <= 32000) {
-      taxableSS = 0;
-    } else if (provisionalIncome <= 44000) {
-      taxableSS = Math.min(0.5 * totalSS, 0.5 * (provisionalIncome - 32000));
-    } else {
-      const base = Math.min(6000, 0.5 * Math.min(totalSS, 12000));
-      taxableSS = Math.min(0.85 * totalSS, base + 0.85 * (provisionalIncome - 44000));
-    }
+    const firstTierTaxable = Math.min(firstTierShare * firstTierWidth, firstTierShare * Math.min(totalSS, firstTierWidth));
+    taxableSS = Math.min(
+      STATUTORY_MAX_TAXABLE_SS_PORTION * totalSS,
+      firstTierTaxable + STATUTORY_MAX_TAXABLE_SS_PORTION * (provisionalIncome - additionalAmount)
+    );
   }
   return Math.max(0, taxableSS);
+}
+
+/** Provisional income levels where Social Security starts to be taxable, and where up to 85% becomes taxable. */
+export function getSocialSecurityTaxabilityBases(isSingle: boolean): { baseAmount: number; additionalAmount: number } {
+  return isSingle
+    ? { baseAmount: STATUTORY_SS_BASE_AMOUNT_SINGLE, additionalAmount: STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE }
+    : { baseAmount: STATUTORY_SS_BASE_AMOUNT_MFJ, additionalAmount: STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ };
 }
 
 /**
