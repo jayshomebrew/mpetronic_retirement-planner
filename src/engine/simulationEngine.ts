@@ -14,6 +14,7 @@ import {
   STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE,
   getIRSUniformLifetimeFactor,
   getTargetPresetInfo,
+  getIrmaaPresetTargetMAGI,
   presetIndexFactor,
 } from './taxRates';
 import { calculateFederalDeduction, countAgedFilers } from './federalDeduction';
@@ -2029,7 +2030,17 @@ export function runRetirementSimulation(
           targetAGI = targetTaxable + deductionAtAGI(targetAGI);
         }
       } else if (presetInfo) {
-        const targetMAGI = (isSingle ? presetInfo.singleBase : presetInfo.jointBase) * presetIndexFactor(presetInfo, cpiFactor, federal.indexFactor);
+        // An IRMAA tier preset aims at the limit in force when this MAGI is judged, two years on
+        const irmaaTargetMAGI = getIrmaaPresetTargetMAGI(presetInfo, {
+          year,
+          isSingle,
+          cpiFactor,
+          simStartYear,
+          cpiRate: inputs.growthAssumptions.cpiInflationRate,
+          healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+        });
+        const targetMAGI = irmaaTargetMAGI ??
+          (isSingle ? presetInfo.singleBase : presetInfo.jointBase) * presetIndexFactor(presetInfo, cpiFactor, federal.indexFactor);
         targetAGI = targetMAGI;
       } else {
         targetAGI = inputs.rothConversionTargetValue * cpiFactor;

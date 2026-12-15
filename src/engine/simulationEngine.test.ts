@@ -14,7 +14,7 @@ import {
   calculateFedTaxWithLTCG,
   getRMDStartAge,
 } from './simulationEngine';
-import { STATUTORY_NIIT_RATE, STATUTORY_NIIT_THRESHOLD_SINGLE, CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT } from './taxRates';
+import { STATUTORY_NIIT_RATE, STATUTORY_NIIT_THRESHOLD_SINGLE, CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT, STATUTORY_IRMAA_LOOKBACK_YEARS, IRMAA_TARGET_CUSHION_DOLLARS } from './taxRates';
 import { getFederalRules, getIrmaaTiersForYear, FederalIndexing } from './federalTaxRules';
 
 // 2026 rules at the 2026 start year, so no indexing is applied
@@ -2289,11 +2289,21 @@ describe('runRetirementSimulation fixes', () => {
       
       const convRows = results.filter(r => r.year >= 2026 && r.year <= 2030);
       for (const row of convRows) {
-        const expectedMAGITarget = 218000 * row.cpiFactor;
+        // The MAGI is judged two years later, so the target is the Tier 1 limit in force in that premium year
+        const premiumYear = row.year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+        const premiumTier1Limit = getIrmaaTiersForYear(premiumYear, {
+          cpiFactor: row.cpiFactor * Math.pow(1 + inputs.growthAssumptions.cpiInflationRate, STATUTORY_IRMAA_LOOKBACK_YEARS),
+          healthcareFactor: 1,
+          simStartYear: 2026,
+          cpiRate: inputs.growthAssumptions.cpiInflationRate,
+          healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+        }).tiers.mfj[0].limit;
         expect(row.intentionalRothConversion).toBeGreaterThan(0);
-        // MAGI must equal the IRMAA target ceiling within $1
-        expect(Math.abs(row.magi - expectedMAGITarget)).toBeLessThanOrEqual(1.0);
-        expect(row.magi).toBeLessThanOrEqual(expectedMAGITarget + 0.05);
+        // MAGI must equal the premium year's IRMAA limit less the cushion within $1, without overshooting it
+        expect(Math.abs(row.magi - (premiumTier1Limit - IRMAA_TARGET_CUSHION_DOLLARS))).toBeLessThanOrEqual(1.0);
+        expect(row.magi).toBeLessThanOrEqual(premiumTier1Limit);
+        // And the surcharge two years later stays in Tier 0
+        expect(results.find(r => r.year === premiumYear)?.surchargeTier).toBe(0);
       }
     });
 

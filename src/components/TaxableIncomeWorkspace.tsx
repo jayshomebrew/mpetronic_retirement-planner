@@ -42,8 +42,11 @@ import {
 } from 'lucide-react';
 import { TaxEquilibriumModal } from './TaxEquilibriumModal';
 import { optimizeRetirementScenario, OptimizationResult, OptimizationGoal } from '../engine/optimizer';
+import { HoverPopup } from './HoverPopup';
 import { 
   getTargetPresetInfo, 
+  resolveIrmaaPresetTarget,
+  type IrmaaPresetTarget,
   presetIndexFactor,
   DEFAULT_FILL_TO_TARGET_VALUE, 
   CONVERSION_TARGET_PRESETS,
@@ -195,6 +198,10 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
     }).format(Math.round(val || 0));
   };
 
+  // Conversion window the IRMAA tier hints cover, defaulting as the simulation does
+  const hintWindowStart = inputs.rothConversionStartYear !== undefined ? inputs.rothConversionStartYear : simStartYear + 1;
+  const hintWindowEnd = inputs.rothConversionEndYear !== undefined ? inputs.rothConversionEndYear : simStartYear + 8;
+
   const formatYearOption = (yr: number) => {
     const row = ledger.find((r) => r.year === yr);
     let yourAge: number;
@@ -288,9 +295,25 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
     const label = preset ? preset.description : `Target MAGI Limit ($${activeTarget.toLocaleString()} MAGI)`;
     const color = preset ? preset.color : 'rgba(14, 165, 233, 0.9)';
 
-    const dataPoints = processedRows.map((r) => {
+    // An IRMAA tier preset is the limit in force when each year's MAGI is judged, two years on, the same
+    // figure the simulation fills to. Keep the details so the tooltip can say which year it is for.
+    const irmaaDetails: (IrmaaPresetTarget | null)[] = processedRows.map((r) =>
+      preset
+        ? resolveIrmaaPresetTarget(preset, {
+            year: r.year,
+            isSingle: r.isSingle,
+            cpiFactor: r.cpiFactor,
+            simStartYear,
+            cpiRate: inputs.growthAssumptions.cpiInflationRate,
+            healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+          })
+        : null
+    );
+
+    const dataPoints = processedRows.map((r, idx) => {
       const baseVal = r.isSingle ? singleBase : jointBase;
-      const inflatedBase = baseVal * (preset ? presetIndexFactor(preset, r.cpiFactor, r.federalIndexFactor ?? r.cpiFactor) : r.cpiFactor);
+      const inflatedBase = irmaaDetails[idx]?.targetMAGI ??
+        baseVal * (preset ? presetIndexFactor(preset, r.cpiFactor, r.federalIndexFactor ?? r.cpiFactor) : r.cpiFactor);
       // If IRMAA MAGI based, translate MAGI threshold to equivalent Taxable Income ceiling:
       // Taxable Ceiling = MAGI Limit - Standard Deduction
       if (isMAGIBased) {
@@ -302,6 +325,8 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
     return {
       label,
       color,
+      irmaaTier: preset?.irmaaTierIndex !== undefined ? preset.irmaaTierIndex + 1 : null,
+      irmaaDetails,
       data: dataPoints,
       borderColor: color,
       borderWidth: 3,
@@ -310,7 +335,14 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
       pointHoverRadius: 5,
       order: 0,
     };
-  }, [isFillToTarget, activeTarget, processedRows]);
+  }, [
+    isFillToTarget,
+    activeTarget,
+    processedRows,
+    simStartYear,
+    inputs.growthAssumptions.cpiInflationRate,
+    inputs.growthAssumptions.healthcareInflationRate,
+  ]);
 
   // Chart datasets configuration: Two overlayed stacks per year
   // - Wider background stack (stack: 'gross', barPercentage: 0.85): Gross Income Sources (exact unscaled dollars)
@@ -535,6 +567,15 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
             label: (context: TooltipItem<'bar' | 'line'>) => {
               const label = context.dataset.label || '';
               const rawVal = context.parsed.y ?? (context.raw as number) ?? 0;
+              const irmaa = benchmarkLineData?.irmaaDetails[context.dataIndex];
+              if (benchmarkLineData && irmaa && label === benchmarkLineData.label) {
+                // Name the year the limit applies to, and how the chart value follows from it
+                const deductions = processedRows[context.dataIndex]?.stdDeduction ?? 0;
+                return [
+                  `IRMAA Tier ${benchmarkLineData.irmaaTier} limit for ${irmaa.premiumYear}${irmaa.isEstimate ? ' (est.)' : ''}`,
+                  `  MAGI ${formatCurrency(irmaa.limit)} less deductions ${formatCurrency(deductions)} = taxable ${formatCurrency(rawVal)}`,
+                ];
+              }
               return `${label}: ${formatCurrency(rawVal)}`;
             },
             footer: (items: TooltipItem<'bar' | 'line'>[]) => {
@@ -553,8 +594,9 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
                 const rawHeadroom = limit - r.totalTaxableIncome;
                 const isZero = Math.abs(rawHeadroom) < 1;
                 const headroomText = isZero ? '$0' : rawHeadroom > 0 ? `+${formatCurrency(rawHeadroom)}` : formatCurrency(rawHeadroom);
+                const irmaaMAGI = benchmarkLineData.irmaaDetails[idx]?.limit;
                 lines.push(
-                  `Target Upper Limit: ${formatCurrency(limit)}`,
+                  `Target Upper Limit: ${formatCurrency(limit)}${irmaaMAGI !== undefined ? ` (MAGI limit ${formatCurrency(irmaaMAGI)})` : ''}`,
                   `Headroom Remaining: ${headroomText}`
                 );
               }
@@ -931,6 +973,43 @@ export const TaxableIncomeWorkspace: React.FC<TaxableIncomeWorkspaceProps> = ({
                         }`}
                       >
                         {p.shortLabel}
+                        <HoverPopup className="w-[340px] whitespace-normal p-4 font-normal">
+                          <div className="font-bold text-slate-200 uppercase tracking-wider text-[9px] border-b border-slate-800/80 pb-1.5 mb-2">
+                            IRMAA {p.shortLabel} limit by conversion year
+                          </div>
+                          <div className="grid grid-cols-[48px_1fr_1fr] gap-x-2 gap-y-0.5 text-[10px] font-mono">
+                            <span className="text-slate-500 font-bold">Year</span>
+                            <span className="text-slate-500 font-bold text-right">Billed in</span>
+                            <span className="text-slate-500 font-bold text-right">MAGI limit</span>
+                            {processedRows
+                              .filter((r) => r.year >= hintWindowStart && r.year <= hintWindowEnd)
+                              .map((r) => {
+                                const target = resolveIrmaaPresetTarget(p, {
+                                  year: r.year,
+                                  isSingle: r.isSingle,
+                                  cpiFactor: r.cpiFactor,
+                                  simStartYear,
+                                  cpiRate: inputs.growthAssumptions.cpiInflationRate,
+                                  healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+                                });
+                                if (!target) return null;
+                                return (
+                                  <React.Fragment key={r.year}>
+                                    <span className="text-slate-300">{r.year}</span>
+                                    <span className="text-right text-slate-400">
+                                      {target.premiumYear}{target.isEstimate ? ' (est.)' : ''}
+                                    </span>
+                                    <span className="text-right text-slate-200">{formatCurrency(target.limit)}</span>
+                                  </React.Fragment>
+                                );
+                              })}
+                          </div>
+                          <p className="text-[9px] text-slate-500 leading-relaxed border-t border-slate-800/40 pt-1.5 mt-2">
+                            This year's MAGI sets the Medicare surcharge two years later, so each year fills to
+                            that later year's limit, a dollar under it. Published CMS tables are used where they
+                            exist. Later years inflate the latest published table.
+                          </p>
+                        </HoverPopup>
                       </button>
                     );
                   })}

@@ -134,11 +134,17 @@ export function getPublishedIrmaaTableYears(): number[] {
   return publishedIrmaaYears();
 }
 
+/** CMS publishes IRMAA MAGI limits rounded to this many dollars, so estimated limits are rounded the same way. */
+const IRMAA_LIMIT_ROUNDING_DOLLARS = 1000;
+
 function scaleIrmaaTiers(tiers: IRMAATier[], limitFactor: number, surchargeFactor: number): IRMAATier[] {
   return tiers.map((tier) => ({
     ...tier,
     // The top cliff is statutory and stays fixed
-    limit: tier.limit === Infinity || !tier.inflationIndexed ? tier.limit : tier.limit * limitFactor,
+    limit:
+      tier.limit === Infinity || !tier.inflationIndexed
+        ? tier.limit
+        : Math.round((tier.limit * limitFactor) / IRMAA_LIMIT_ROUNDING_DOLLARS) * IRMAA_LIMIT_ROUNDING_DOLLARS,
     partBSurcharge: tier.partBSurcharge * surchargeFactor,
     partDSurcharge: tier.partDSurcharge * surchargeFactor,
   }));
@@ -147,9 +153,9 @@ function scaleIrmaaTiers(tiers: IRMAATier[], limitFactor: number, surchargeFacto
 /**
  * The only source of IRMAA tiers for a premium year (the calendar year whose Medicare premiums they set).
  * A published table is used as published. A year with no published table is estimated from the latest
- * earlier published table: its limits are inflated with CPI and its surcharges with healthcare inflation.
- * Without scaling, the published table is returned in its own dollars, flagged as an estimate when it
- * is from an earlier year than the one asked for.
+ * earlier published table: its limits are inflated with CPI and rounded to the nearest $1,000 as CMS does,
+ * and its surcharges are inflated with healthcare inflation. Without scaling, the published table is
+ * returned in its own dollars, flagged as an estimate when it is from an earlier year than the one asked for.
  */
 export function getIrmaaTiersForYear(premiumYear: number, scaling?: IrmaaScaling): IrmaaTiersForYear {
   const years = publishedIrmaaYears();
@@ -157,10 +163,11 @@ export function getIrmaaTiersForYear(premiumYear: number, scaling?: IrmaaScaling
   const tableYear = applicable.length > 0 ? applicable[applicable.length - 1] : years[0];
   const published = IRMAA_TIERS_BY_YEAR[tableYear];
   const isEstimate = tableYear < premiumYear;
-  if (!scaling) return { tiers: published, tableYear, isEstimate };
+  // A published table is used exactly, whatever inflation a simulated path has seen
+  if (!scaling || !isEstimate) return { tiers: published, tableYear, isEstimate };
 
-  // Each factor is re-based from the simulation start year to the table's own year, so a table
-  // published for the premium year is used exactly and only later years are inflated.
+  // Each factor is re-based from the simulation start year to the table's own year, so only the years
+  // after the latest published one are inflated.
   const limitFactor = scaling.cpiFactor * Math.pow(1 + scaling.cpiRate, scaling.simStartYear - tableYear);
   const surchargeFactor =
     scaling.healthcareFactor * Math.pow(1 + scaling.healthcareRate, scaling.simStartYear - tableYear);
