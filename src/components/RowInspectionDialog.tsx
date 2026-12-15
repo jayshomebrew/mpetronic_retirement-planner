@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X, TrendingUp, TrendingDown, Wallet, Activity, ShieldAlert, Shield, Award } from 'lucide-react';
 import { SimulationResultRow, AppStateInputs, DEFAULT_YOUR_LONGEVITY_AGE } from '../types';
-import { getFederalRules, indexedIrmaaLimit } from '../engine/federalTaxRules';
+import { getIrmaaTiersForRow } from '../engine/simulationEngine';
 import { SankeyFlowDiagram } from './SankeyFlowDiagram';
 
 interface RowInspectionDialogProps {
@@ -144,19 +144,13 @@ export const RowInspectionDialog: React.FC<RowInspectionDialogProps> = ({
   const cashInterest = row.taxableInterest;
 
   // 4. Surcharge Cliffs & Limits
-  const irmaaRules = getFederalRules(row.year).irmaaTiers;
-  const irmaaTiers = (row.irmaaUsesSingleTiers ?? isSingle) ? irmaaRules.single : irmaaRules.mfj;
+  const irmaaTierSet = getIrmaaTiersForRow(row, inputs).tiers;
+  const irmaaTiers = (row.irmaaUsesSingleTiers ?? isSingle) ? irmaaTierSet.single : irmaaTierSet.mfj;
   const currentTier = irmaaTiers.find(t => t.tierNumber === row.surchargeTier) || irmaaTiers[0];
-  // Tier limits are for the premium year, so they scale with this year's CPI (compared to t-2 MAGI)
-  const premiumYearCpi = row.federalIndexFactor ?? row.cpiFactor;
-  
+
   // Find limits for this year's surcharge tier (based on t-2 MAGI)
-  const tierMinLimit = (() => {
-    if (row.surchargeTier === 0) return 0;
-    const prevTier = irmaaTiers[row.surchargeTier - 1];
-    return indexedIrmaaLimit(prevTier, premiumYearCpi);
-  })();
-  const tierMaxLimit = indexedIrmaaLimit(currentTier, premiumYearCpi);
+  const tierMinLimit = row.surchargeTier === 0 ? 0 : irmaaTiers[row.surchargeTier - 1].limit;
+  const tierMaxLimit = currentTier.limit;
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm transition-all duration-300">

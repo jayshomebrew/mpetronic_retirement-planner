@@ -8,7 +8,7 @@ import {
   sumTaxWorksheet,
   toCalculationWorksheet,
 } from './taxWorksheetEngine';
-import { IRMAA_TIERS_BY_YEAR, getFederalRules, getIrmaaTables } from './federalTaxRules';
+import { getFederalRules, getIrmaaTiersForYear, getPublishedIrmaaTableYears } from './federalTaxRules';
 import {
   CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
   STATUTORY_IRMAA_LOOKBACK_YEARS,
@@ -19,7 +19,7 @@ import {
 const TAX_YEAR = 2026;
 const RULES = getFederalRules(TAX_YEAR);
 // The table the worksheet reads for this tax year, so the tests follow the lookup tables as they grow
-const IRMAA_TIER_0_LIMIT = getIrmaaTables(TAX_YEAR + STATUTORY_IRMAA_LOOKBACK_YEARS).tiers.mfj[0].limit;
+const IRMAA_TIER_0_LIMIT = getIrmaaTiersForYear(TAX_YEAR + STATUTORY_IRMAA_LOOKBACK_YEARS).tiers.mfj[0].limit;
 
 /** A married couple in a state with no income tax, both under 63 unless birth years say otherwise. */
 function makeInputs(birthYear: number = 1970): AppStateInputs {
@@ -50,7 +50,7 @@ function optionFor(worksheet: TaxWorksheet, targetId: string, inputs: AppStateIn
 
 describe('IRMAA thresholds', () => {
   const lookback = STATUTORY_IRMAA_LOOKBACK_YEARS;
-  const latestTableYear = Math.max(...Object.keys(IRMAA_TIERS_BY_YEAR).map(Number));
+  const latestTableYear = Math.max(...getPublishedIrmaaTableYears());
   // A tax year whose surcharge year has a published table, and one whose surcharge year does not
   const PUBLISHED_TAX_YEAR = latestTableYear - lookback;
   const UNPUBLISHED_TAX_YEAR = latestTableYear - lookback + 3;
@@ -58,7 +58,7 @@ describe('IRMAA thresholds', () => {
     ...createTaxWorksheet(taxYear),
     ...overrides,
   });
-  const tier0Limit = (tableYear: number) => IRMAA_TIERS_BY_YEAR[tableYear].mfj[0].limit;
+  const tier0Limit = (tableYear: number) => getIrmaaTiersForYear(tableYear).tiers.mfj[0].limit;
 
   it('uses the table for the surcharge year and does not flag it when one is published', () => {
     const { context, options } = evaluateTaxWorksheet(makeInputs(), sheetFor(PUBLISHED_TAX_YEAR));
@@ -77,7 +77,7 @@ describe('IRMAA thresholds', () => {
   });
 
   it('applies your own limit to that tier only, when the table is an estimate', () => {
-    const published = IRMAA_TIERS_BY_YEAR[latestTableYear].mfj;
+    const published = getIrmaaTiersForYear(latestTableYear).tiers.mfj;
     const yourLimit = published[1].limit + 12345;
     const { context, options } = evaluateTaxWorksheet(
       makeInputs(),
@@ -89,7 +89,7 @@ describe('IRMAA thresholds', () => {
   });
 
   it('uses your limit when finding the tier your income falls in', () => {
-    const published = IRMAA_TIERS_BY_YEAR[latestTableYear].mfj;
+    const published = getIrmaaTiersForYear(latestTableYear).tiers.mfj;
     const wages = published[0].limit + 1000;
     const without = evaluateTaxWorksheet(makeInputs(), makeWorksheet({ wages }, { taxYear: UNPUBLISHED_TAX_YEAR }));
     const withYours = evaluateTaxWorksheet(
@@ -113,7 +113,7 @@ describe('IRMAA thresholds', () => {
       makeInputs(),
       sheetFor(UNPUBLISHED_TAX_YEAR, { irmaaLimitOverrides: { 0: 0, 1: -5, 2: Number.NaN } })
     );
-    const published = IRMAA_TIERS_BY_YEAR[latestTableYear].mfj;
+    const published = getIrmaaTiersForYear(latestTableYear).tiers.mfj;
     expect(options.find((o) => o.target.id === 'irmaa_1')?.target.limit).toBe(published[0].limit);
     expect(options.find((o) => o.target.id === 'irmaa_2')?.target.limit).toBe(published[1].limit);
     expect(options.find((o) => o.target.id === 'irmaa_3')?.target.limit).toBe(published[2].limit);

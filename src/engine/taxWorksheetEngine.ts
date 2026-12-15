@@ -11,7 +11,7 @@ import {
 import {
   getFederalRules,
   getFederalRulesBaseYear,
-  getIrmaaTables,
+  getIrmaaTiersForYear,
   type FederalIndexing,
   type IRMAATier,
 } from './federalTaxRules';
@@ -135,7 +135,7 @@ export function buildTaxWorksheetContext(
   const { state, effectiveLocalRate } = resolveActiveJurisdiction(inputs.jurisdiction, taxYear);
   const isSingle = !!inputs.isSingleFiler;
   const irmaaYear = taxYear + STATUTORY_IRMAA_LOOKBACK_YEARS;
-  const irmaa = getIrmaaTables(irmaaYear);
+  const irmaa = getIrmaaTiersForYear(irmaaYear);
   const irmaaPublishedTiers = isSingle ? irmaa.tiers.single : irmaa.tiers.mfj;
   return {
     taxYear,
@@ -144,9 +144,9 @@ export function buildTaxWorksheetContext(
     federal: { rules: getFederalRules(taxYear), indexFactor: 1 },
     irmaaYear,
     irmaaTableYear: irmaa.tableYear,
-    irmaaIsEstimate: irmaa.isEarlierYearTable,
+    irmaaIsEstimate: irmaa.isEstimate,
     // Your own limits count only while the published table is for an earlier year
-    irmaaTiers: irmaa.isEarlierYearTable
+    irmaaTiers: irmaa.isEstimate
       ? applyIrmaaLimitOverrides(irmaaPublishedTiers, irmaaLimitOverrides)
       : irmaaPublishedTiers,
     irmaaPublishedTiers,

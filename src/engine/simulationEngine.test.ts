@@ -10,11 +10,12 @@ import {
   calculateFedTax,
   calculateStateTax,
   runRetirementSimulation,
+  getIrmaaTiersForRow,
   calculateFedTaxWithLTCG,
   getRMDStartAge,
 } from './simulationEngine';
 import { STATUTORY_NIIT_RATE, STATUTORY_NIIT_THRESHOLD_SINGLE, CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT } from './taxRates';
-import { getFederalRules, FederalIndexing } from './federalTaxRules';
+import { getFederalRules, getIrmaaTiersForYear, FederalIndexing } from './federalTaxRules';
 
 // 2026 rules at the 2026 start year, so no indexing is applied
 const FEDERAL_2026_UNINDEXED: FederalIndexing = { rules: getFederalRules(2026), indexFactor: 1 };
@@ -2702,10 +2703,11 @@ describe('runRetirementSimulation fixes', () => {
       const probeCpi = runRetirementSimulation(inputs).find(r => r.year === 2028)!.cpiFactor;
       expect(probeCpi).toBeGreaterThan(1);
 
-      // Steer 2026 MAGI to sit above the unindexed Tier 0 limit but below that limit indexed to 2028.
+      // Steer 2026 MAGI to sit above the published (unindexed) Tier 0 limit but below that limit carried to 2028.
       // 2028 premiums use 2028 thresholds, so the 2028 row must stay in Tier 0.
-      const unindexedTier0Limit = getFederalRules(2026).irmaaTiers.mfj[0].limit;
-      const indexedTier0Limit = unindexedTier0Limit * probeCpi;
+      const unindexedTier0Limit = getIrmaaTiersForYear(2027).tiers.mfj[0].limit;
+      const indexedTier0Limit = getIrmaaTiersForRow({ year: 2028, cpiFactor: probeCpi }, inputs).tiers.mfj[0].limit;
+      expect(indexedTier0Limit).toBeGreaterThan(unindexedTier0Limit);
       const targetMAGI = (unindexedTier0Limit + indexedTier0Limit) / 2;
       inputs.you.activeSalary += targetMAGI - probeMAGI;
 

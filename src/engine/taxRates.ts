@@ -1,6 +1,6 @@
 // Tax rates & reference data for the Retirement Scenario Optimizer. Federal brackets, deductions and
 // IRMAA tiers live in the year-keyed tables in federalTaxRules.ts.
-import { getFederalRules } from './federalTaxRules';
+import { getFederalRules, getFederalRulesBaseYear, getIrmaaTiersForYear } from './federalTaxRules';
 export type { TaxBracket, IRMAATier } from './federalTaxRules';
 
 /** Additional Medicare Tax rate (IRC 3101(b)(2)) on wages. Thresholds are year-keyed in federalTaxRules.ts. */
@@ -15,8 +15,10 @@ const LATEST_FEDERAL_RULES = getFederalRules();
 const FED_BRACKETS_MFJ = LATEST_FEDERAL_RULES.brackets.mfj;
 const FED_BRACKETS_SINGLE = LATEST_FEDERAL_RULES.brackets.single;
 const FED_STANDARD_DEDUCTION_MFJ = LATEST_FEDERAL_RULES.standardDeduction.mfj;
-const IRMAA_TIERS_MFJ = LATEST_FEDERAL_RULES.irmaaTiers.mfj;
-const IRMAA_TIERS_SINGLE = LATEST_FEDERAL_RULES.irmaaTiers.single;
+// The same fixed year, with that year's published IRMAA table
+const PRESET_IRMAA_TIERS = getIrmaaTiersForYear(getFederalRulesBaseYear()).tiers;
+const IRMAA_TIERS_MFJ = PRESET_IRMAA_TIERS.mfj;
+const IRMAA_TIERS_SINGLE = PRESET_IRMAA_TIERS.single;
 
 /**
  * Net Investment Income Tax (NIIT) Statutory Constants (IRC Section 1411)

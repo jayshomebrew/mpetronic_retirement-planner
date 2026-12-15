@@ -30,8 +30,6 @@ export interface FederalYearRules {
   standardDeduction: FilingStatusRules<number>;
   /** Additional standard deduction for each filer age 65 or older (IRC Section 63(f)). */
   additionalStandardDeductionAged: FilingStatusRules<number>;
-  /** IRMAA MAGI tiers and monthly surcharges per person. The top tier limit is Infinity. */
-  irmaaTiers: FilingStatusRules<IRMAATier[]>;
   /**
    * Payroll and retirement-plan limits, in the dollars of the rule year. Every dollar amount here is
    * multiplied by the index factor in a later simulated year, except the Additional Medicare Tax
@@ -64,7 +62,7 @@ export interface PayrollRules {
  * changes. Tier 5 represents MAGI at or above the top published limit, so its limit is Infinity. The top
  * published limit is "less than" $750k (joint) or $500k (single), so tier 4 uses the dollar below it.
  */
-export const IRMAA_TIERS_BY_YEAR: Record<number, FilingStatusRules<IRMAATier[]>> = {
+const IRMAA_TIERS_BY_YEAR: Record<number, FilingStatusRules<IRMAATier[]>> = {
   2026: {
     mfj: [
       { tierNumber: 0, limit: 218000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
@@ -103,24 +101,76 @@ export const IRMAA_TIERS_BY_YEAR: Record<number, FilingStatusRules<IRMAATier[]>>
   },
 };
 
-/** The IRMAA tables that govern a premium year, and the year of the table actually used. */
-export interface IrmaaTableLookup {
-  tiers: FilingStatusRules<IRMAATier[]>;
-  /** Year of the table in use: the latest published year at or before the premium year. */
-  tableYear: number;
-  /** True when no table is published for the premium year, so an earlier year's table stands in. */
-  isEarlierYearTable: boolean;
+/**
+ * How to carry published IRMAA dollars to a simulated premium year when no table is published for it.
+ * Limits grow with CPI and surcharges with healthcare inflation, both measured from the table's own year.
+ */
+export interface IrmaaScaling {
+  /** Simulation CPI factor in the premium year (1.0 in the simulation start year). */
+  cpiFactor: number;
+  /** Simulation healthcare inflation factor in the premium year (1.0 in the simulation start year). */
+  healthcareFactor: number;
+  simStartYear: number;
+  cpiRate: number;
+  healthcareRate: number;
 }
 
-/** Latest published IRMAA table at or before the premium year, or the earliest one for an earlier year. */
-export function getIrmaaTables(premiumYear: number): IrmaaTableLookup {
-  const years = Object.keys(IRMAA_TIERS_BY_YEAR).map(Number).sort((a, b) => a - b);
+/** The IRMAA tiers that govern a premium year, with the published table they came from. */
+export interface IrmaaTiersForYear {
+  /** Limits and monthly per-person surcharges in the premium year's dollars. The top limit is Infinity. */
+  tiers: FilingStatusRules<IRMAATier[]>;
+  /** Year of the published table the tiers come from: the latest published at or before the premium year. */
+  tableYear: number;
+  /** True when no table is published for the premium year, so an earlier published table stands in for it. */
+  isEstimate: boolean;
+}
+
+function publishedIrmaaYears(): number[] {
+  return Object.keys(IRMAA_TIERS_BY_YEAR).map(Number).sort((a, b) => a - b);
+}
+
+/** Calendar years that have a published IRMAA table, oldest first. */
+export function getPublishedIrmaaTableYears(): number[] {
+  return publishedIrmaaYears();
+}
+
+function scaleIrmaaTiers(tiers: IRMAATier[], limitFactor: number, surchargeFactor: number): IRMAATier[] {
+  return tiers.map((tier) => ({
+    ...tier,
+    // The top cliff is statutory and stays fixed
+    limit: tier.limit === Infinity || !tier.inflationIndexed ? tier.limit : tier.limit * limitFactor,
+    partBSurcharge: tier.partBSurcharge * surchargeFactor,
+    partDSurcharge: tier.partDSurcharge * surchargeFactor,
+  }));
+}
+
+/**
+ * The only source of IRMAA tiers for a premium year (the calendar year whose Medicare premiums they set).
+ * A published table is used as published. A year with no published table is estimated from the latest
+ * earlier published table: its limits are inflated with CPI and its surcharges with healthcare inflation.
+ * Without scaling, the published table is returned in its own dollars, flagged as an estimate when it
+ * is from an earlier year than the one asked for.
+ */
+export function getIrmaaTiersForYear(premiumYear: number, scaling?: IrmaaScaling): IrmaaTiersForYear {
+  const years = publishedIrmaaYears();
   const applicable = years.filter((y) => y <= premiumYear);
   const tableYear = applicable.length > 0 ? applicable[applicable.length - 1] : years[0];
+  const published = IRMAA_TIERS_BY_YEAR[tableYear];
+  const isEstimate = tableYear < premiumYear;
+  if (!scaling) return { tiers: published, tableYear, isEstimate };
+
+  // Each factor is re-based from the simulation start year to the table's own year, so a table
+  // published for the premium year is used exactly and only later years are inflated.
+  const limitFactor = scaling.cpiFactor * Math.pow(1 + scaling.cpiRate, scaling.simStartYear - tableYear);
+  const surchargeFactor =
+    scaling.healthcareFactor * Math.pow(1 + scaling.healthcareRate, scaling.simStartYear - tableYear);
   return {
-    tiers: IRMAA_TIERS_BY_YEAR[tableYear],
+    tiers: {
+      mfj: scaleIrmaaTiers(published.mfj, limitFactor, surchargeFactor),
+      single: scaleIrmaaTiers(published.single, limitFactor, surchargeFactor),
+    },
     tableYear,
-    isEarlierYearTable: tableYear < premiumYear,
+    isEstimate,
   };
 }
 
@@ -161,7 +211,6 @@ export const FED_YEAR_RULES: Record<number, FederalYearRules> = {
     },
     standardDeduction: { mfj: 32200, single: 16100 },
     additionalStandardDeductionAged: { mfj: 1650, single: 2050 },
-    irmaaTiers: IRMAA_TIERS_BY_YEAR[2026],
     // 2026 limits: IRS Notice 2025-67 (plan limits), SSA 2026 wage base, CMS 2026 Part D base premium.
     payroll: {
       elective401kLimit: 24500,
@@ -173,12 +222,6 @@ export const FED_YEAR_RULES: Record<number, FederalYearRules> = {
     qcdAnnualLimit: 111000,
   },
 };
-
-/** IRMAA tier MAGI limit in a simulated year's dollars. The top cliff is statutory and stays fixed. */
-export function indexedIrmaaLimit(tier: IRMAATier, indexFactor: number): number {
-  if (tier.limit === Infinity || !tier.inflationIndexed) return tier.limit;
-  return tier.limit * indexFactor;
-}
 
 /** Rules in force for a tax year: the latest entry at or before it, or the latest entry when no year is given. */
 export function getFederalRules(year?: number): FederalYearRules {
@@ -195,8 +238,8 @@ export function getFederalRulesBaseYear(year?: number): number {
 
 /**
  * Rules for one simulated year paired with the factor that carries their dollar limits to that year.
- * Dollar limits (brackets, deductions, IRMAA tiers) are multiplied by indexFactor. Surcharge amounts and
- * rates are not.
+ * Dollar limits (brackets, deductions) are multiplied by indexFactor. Rates are not. IRMAA tiers are not
+ * part of these rules: getIrmaaTiersForYear supplies them, using published tables where they exist.
  */
 export interface FederalIndexing {
   rules: FederalYearRules;

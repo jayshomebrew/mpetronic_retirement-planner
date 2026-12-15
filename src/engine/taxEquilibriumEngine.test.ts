@@ -3,9 +3,12 @@ import {
   calculateTaxEquilibriumSchedule,
   calculateDynamicRMDHurdleRate,
   DEFAULT_TAX_EQUILIBRIUM_FLOOR_RATE,
+  FINE_CONVERSION_STEP,
 } from './taxEquilibriumEngine';
 import { AppStateInputs, SimulationResultRow } from '../types';
 import { getFederalRules } from './federalTaxRules';
+import { runRetirementSimulation } from './simulationEngine';
+import { STATUTORY_IRMAA_LOOKBACK_YEARS } from './taxRates';
 
 const FED_RULES_2026 = getFederalRules(2026);
 
@@ -160,6 +163,42 @@ describe('taxEquilibriumEngine', () => {
     expect(result.lifetimeImpact.optimizedLifetimeTaxes).toBeGreaterThan(0);
     expect(result.lifetimeImpact.baselineFirstRMD).toBeGreaterThan(0);
     expect(result.lifetimeImpact.optimizedFirstRMD).toBeLessThanOrEqual(result.lifetimeImpact.baselineFirstRMD);
+  });
+
+  it('reports a top-dollar marginal rate at or below the hurdle when the hurdle limits conversion', () => {
+    const inputs = getMockInputs();
+    const result = calculateTaxEquilibriumSchedule(inputs, null);
+    const hurdleLimited = result.yearlyDetails.filter(
+      (d) => d.limitingFactor === 'Matched Future TE Benchmark' && d.optimalConversion > 0
+    );
+
+    for (const detail of hurdleLimited) {
+      expect(detail.marginalRate).toBeLessThanOrEqual(detail.futureBenchmarkRate);
+      expect(detail.limitingDetail).toContain(`next $${FINE_CONVERSION_STEP.toLocaleString('en-US')}`);
+    }
+  });
+
+  it('reports the IRMAA boundary in premium-year dollars, at or above the solved MAGI', () => {
+    const inputs = getMockInputs();
+    inputs.portfolio.yourPreTaxIRA = 3000000;
+    const result = calculateTaxEquilibriumSchedule(inputs, null);
+    const ledger = runRetirementSimulation(
+      {
+        ...inputs,
+        rothConversionStrategy: 'custom',
+        customRothScenarios: [{ id: 't', name: 't', schedule: result.schedule, createdAt: '', updatedAt: '' }],
+        activeCustomScenarioId: 't',
+      },
+      null
+    );
+    const cliffYears = result.yearlyDetails.filter((d) => d.limitingFactor === 'IRMAA Cliff Boundary');
+    expect(cliffYears.length).toBeGreaterThan(0);
+
+    for (const detail of cliffYears) {
+      const premiumRow = ledger.find((r) => r.year === detail.year + STATUTORY_IRMAA_LOOKBACK_YEARS);
+      expect(premiumRow).toBeDefined();
+      expect(detail.limitingThreshold).toBeGreaterThanOrEqual(premiumRow!.magiTwoYearsAgo);
+    }
   });
 
   it('runs within performance expectations (< 500ms for multi-year window)', () => {

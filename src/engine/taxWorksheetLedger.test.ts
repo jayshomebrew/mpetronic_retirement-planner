@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { AppStateInputs, TaxWorksheet, TaxWorksheetCategoryId } from '../types';
-import { IRMAA_TIERS_BY_YEAR } from './federalTaxRules';
+import { getPublishedIrmaaTableYears } from './federalTaxRules';
 import { STATUTORY_IRMAA_LOOKBACK_YEARS } from './taxRates';
 import { createTaxWorksheet, evaluateTaxWorksheet } from './taxWorksheetEngine';
 import {
@@ -172,7 +172,7 @@ describe('tax ledger', () => {
   });
 
   describe('IRMAA threshold source', () => {
-    const latestTableYear = Math.max(...Object.keys(IRMAA_TIERS_BY_YEAR).map(Number));
+    const latestTableYear = Math.max(...getPublishedIrmaaTableYears());
     const ledgerFor = (taxYear: number, irmaaLimitOverrides?: Record<number, number>) => {
       const sheet = { ...WORKSHEET, taxYear, irmaaLimitOverrides };
       return buildTaxLedger(sheet, evaluateTaxWorksheet(INPUTS, sheet), 'January 1, 2030');
