@@ -37,12 +37,48 @@ const formatLimit = (limit: number) => (Number.isFinite(limit) ? formatLedgerMon
 
 export interface BreakdownRow {
   label: string;
-  value: (r: TaxReturnResult) => number;
+  /** Null when the row does not apply to that return. */
+  value: (r: TaxReturnResult) => number | null;
+  /** A rate is a fraction shown as a percentage, and its change is in percentage points. */
+  format?: 'rate';
   strong?: boolean;
 }
 
-/** The with-and-without comparison rows, shared by the screen and the ledger. */
-export function getBreakdownRows(stateCode: string, irmaaYear: number): BreakdownRow[] {
+const BREAKDOWN_RATE_DECIMALS = 1;
+const NOT_APPLICABLE = '—';
+
+const toPercent = (rate: number) => {
+  const scale = 10 ** BREAKDOWN_RATE_DECIMALS;
+  return (Math.round(rate * 100 * scale) / scale || 0).toFixed(BREAKDOWN_RATE_DECIMALS); // `|| 0` avoids "-0.0"
+};
+
+/** One cell of the comparison: the value for a single return. */
+export function formatBreakdownValue(
+  row: BreakdownRow,
+  value: number | null,
+  formatMoney: (amount: number) => string
+): string {
+  if (value === null) return NOT_APPLICABLE;
+  return row.format === 'rate' ? `${toPercent(value)}%` : formatMoney(value);
+}
+
+/** The change cell of the comparison: with the conversion less without it. */
+export function formatBreakdownChange(
+  row: BreakdownRow,
+  before: number | null,
+  after: number | null,
+  formatMoney: (amount: number) => string
+): string {
+  if (before === null || after === null) return NOT_APPLICABLE;
+  return row.format === 'rate' ? `${toPercent(after - before)} pts` : formatMoney(after - before);
+}
+
+/**
+ * The with-and-without comparison rows, shared by the screen and the ledger. `baseline` is the return
+ * with no further conversion, which the rate on the conversion is measured against.
+ */
+export function getBreakdownRows(stateCode: string, irmaaYear: number, baseline: TaxReturnResult): BreakdownRow[] {
+  const shareOfAgi = (tax: number, agi: number) => (agi > 0 ? tax / agi : 0);
   return [
     { label: 'Adjusted gross income (AGI)', value: (r) => r.agi },
     { label: 'MAGI (for IRMAA)', value: (r) => r.magi },
@@ -55,6 +91,18 @@ export function getBreakdownRows(stateCode: string, irmaaYear: number): Breakdow
     { label: `State tax (${stateCode})`, value: (r) => r.stateTax },
     { label: 'County / local tax', value: (r) => r.localTax },
     { label: 'Total income tax', value: (r) => r.totalIncomeTax, strong: true },
+    { label: 'Federal effective rate (of AGI)', value: (r) => shareOfAgi(r.federalTax, r.agi), format: 'rate' },
+    {
+      label: 'State and local effective rate (of AGI)',
+      value: (r) => shareOfAgi(r.stateTax + r.localTax, r.agi),
+      format: 'rate',
+    },
+    { label: 'Combined effective rate (of AGI)', value: (r) => shareOfAgi(r.totalIncomeTax, r.agi), format: 'rate' },
+    {
+      label: 'Effective rate on the conversion (IRMAA not included)',
+      value: (r) => (r.conversion > 0 ? (r.totalIncomeTax - baseline.totalIncomeTax) / r.conversion : null),
+      format: 'rate',
+    },
     { label: `IRMAA surcharges in ${irmaaYear}`, value: (r) => r.irmaaSurcharge },
   ];
 }
@@ -433,7 +481,7 @@ export function buildTaxLedger(
     ],
   };
 
-  const breakdownRows = getBreakdownRows(context.stateCode, irmaaYear);
+  const breakdownRows = getBreakdownRows(context.stateCode, irmaaYear, baseline);
   const results: LedgerSection = {
     title: '8. With and without the conversion',
     blocks: [
@@ -444,7 +492,12 @@ export function buildTaxLedger(
         rows: breakdownRows.map((row) => {
           const before = row.value(baseline);
           const after = row.value(withConversion);
-          return [row.label, formatLedgerMoney(before), formatLedgerMoney(after), formatLedgerMoney(after - before)];
+          return [
+            row.label,
+            formatBreakdownValue(row, before, formatLedgerMoney),
+            formatBreakdownValue(row, after, formatLedgerMoney),
+            formatBreakdownChange(row, before, after, formatLedgerMoney),
+          ];
         }),
         boldRows: breakdownRows.flatMap((row, index) => (row.strong ? [index] : [])),
       },

@@ -6,6 +6,7 @@ import { createTaxWorksheet, evaluateTaxWorksheet } from './taxWorksheetEngine';
 import {
   buildTaxLedger,
   capitalGainsBracketRows,
+  formatBreakdownChange,
   getBreakdownRows,
   ordinaryBracketRows,
   type LedgerBlock,
@@ -230,9 +231,47 @@ describe('tax ledger', () => {
   });
 
   it('uses the same comparison rows as the on-screen breakdown', () => {
-    const rows = getBreakdownRows('FL', TAX_YEAR + 2);
+    const rows = getBreakdownRows('FL', TAX_YEAR + 2, baseline);
     const table = tables(section('8.').blocks)[0];
     expect(table.rows.map((r) => r[0])).toEqual(rows.map((r) => r.label));
+  });
+
+  describe('effective rates', () => {
+    const rows = getBreakdownRows('FL', TAX_YEAR + 2, baseline);
+    const row = (prefix: string) => rows.find((r) => r.label.startsWith(prefix))!;
+
+    it('divides each tax by AGI', () => {
+      expect(row('Federal effective').value(baseline)).toBeCloseTo(baseline.federalTax / baseline.agi);
+      expect(row('State and local effective').value(baseline)).toBeCloseTo(
+        (baseline.stateTax + baseline.localTax) / baseline.agi
+      );
+      expect(row('Combined effective').value(baseline)).toBeCloseTo(baseline.totalIncomeTax / baseline.agi);
+    });
+
+    it('measures the rate on the conversion as added tax over the amount converted', () => {
+      expect(withConversion.conversion).toBeGreaterThan(0);
+      expect(row('Effective rate on the conversion').value(withConversion)).toBeCloseTo(
+        selected.extraIncomeTax / selected.room
+      );
+    });
+
+    it('shows a dash for the rate on the conversion when nothing is converted', () => {
+      const printed = tables(section('8.').blocks)[0].rows.find((r) => r[0].startsWith('Effective rate on'))!;
+      expect(printed[1]).toBe('—');
+      expect(printed[2]).toMatch(/^\d+\.\d%$/);
+      expect(printed[3]).toBe('—');
+    });
+
+    it('shows changes in a rate as percentage points', () => {
+      expect(formatBreakdownChange(row('Combined effective'), 0.1, 0.125, String)).toBe('2.5 pts');
+      expect(formatBreakdownChange(row('Combined effective'), 0.1, 0.0999999, String)).toBe('0.0 pts');
+    });
+
+    it('is zero when there is no AGI', () => {
+      const empty = createTaxWorksheet(TAX_YEAR);
+      const { baseline: nothing } = evaluateTaxWorksheet(INPUTS, empty);
+      expect(row('Combined effective').value(nothing)).toBe(0);
+    });
   });
 
   it('says so when nothing has been entered', () => {

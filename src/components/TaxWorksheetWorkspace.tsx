@@ -27,7 +27,13 @@ import {
   explainTotalTax,
   type Explanation,
 } from '../engine/taxWorksheetExplanations';
-import { BASIS_LABELS, buildTaxLedger, getBreakdownRows } from '../engine/taxWorksheetLedger';
+import {
+  BASIS_LABELS,
+  buildTaxLedger,
+  formatBreakdownChange,
+  formatBreakdownValue,
+  getBreakdownRows,
+} from '../engine/taxWorksheetLedger';
 import { saveFileWithLocationPrompt } from '../utils/exportHelpers';
 import { CATEGORY_GROUPS } from '../constants/taxWorksheetCategories';
 import { HoverPopup } from './HoverPopup';
@@ -221,7 +227,7 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
   const withConversion = selected.result;
   const irmaaYear = taxYear + STATUTORY_IRMAA_LOOKBACK_YEARS;
 
-  const breakdownRows = getBreakdownRows(context.stateCode, irmaaYear);
+  const breakdownRows = getBreakdownRows(context.stateCode, irmaaYear, baseline);
 
   const handleDownloadPdf = async () => {
     setIsExporting(true);
@@ -602,9 +608,11 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
             {breakdownRows.map((row) => (
               <tr key={row.label} className={`border-t border-slate-800 text-right ${row.strong ? 'font-bold' : ''}`}>
                 <td className="text-left py-1.5 text-slate-300">{row.label}</td>
-                <td className="font-mono text-slate-100">{money(row.value(baseline))}</td>
-                <td className="font-mono text-slate-100">{money(row.value(withConversion))}</td>
-                <td className="font-mono text-slate-400">{money(row.value(withConversion) - row.value(baseline))}</td>
+                <td className="font-mono text-slate-100">{formatBreakdownValue(row, row.value(baseline), money)}</td>
+                <td className="font-mono text-slate-100">{formatBreakdownValue(row, row.value(withConversion), money)}</td>
+                <td className="font-mono text-slate-400">
+                  {formatBreakdownChange(row, row.value(baseline), row.value(withConversion), money)}
+                </td>
               </tr>
             ))}
           </tbody>
