@@ -337,6 +337,9 @@ export function buildTaxLedger(
     ],
   };
 
+  // Notes are printed below the tables, each tied to its source by a number
+  const noteBlocks: LedgerBlock[] = [];
+  let noteCount = 0;
   const inputRows = CATEGORY_GROUPS.map((group): LedgerBlock | null => {
     const rows: string[][] = [];
     const boldRows: number[] = [];
@@ -346,8 +349,20 @@ export function buildTaxLedger(
       boldRows.push(rows.length);
       rows.push([category.label, '', '', formatLedgerMoney(totals[category.id])]);
       for (const entry of entries) {
+        const name = entry.name.trim() || '(unnamed)';
+        const note = entry.note?.trim();
+        let marker = '';
+        if (note) {
+          noteCount += 1;
+          marker = ` [${noteCount}]`;
+          noteBlocks.push({ kind: 'text', heading: true, text: `[${noteCount}] ${category.label}: ${name}` });
+          // One block per line, so a long note can continue onto the next page
+          for (const line of note.split('\n')) {
+            if (line.trim()) noteBlocks.push({ kind: 'text', text: line.trimEnd() });
+          }
+        }
         rows.push([
-          `   ${entry.name.trim() || '(unnamed)'}`,
+          `   ${name}${marker}`,
           formatLedgerMoney(entry.actual ?? 0),
           formatLedgerMoney(entry.expected ?? 0),
           formatLedgerMoney((entry.actual ?? 0) + (entry.expected ?? 0)),
@@ -370,6 +385,9 @@ export function buildTaxLedger(
     blocks: [
       { kind: 'text', text: 'Each category total is the sum of actual to date and expected rest across its sources.' },
       ...(inputRows.length > 0 ? inputRows : [{ kind: 'text' as const, text: 'No amounts have been entered.' }]),
+      ...(noteBlocks.length > 0
+        ? [{ kind: 'text' as const, heading: true, text: 'Notes on sources' }, ...noteBlocks]
+        : []),
     ],
   };
 

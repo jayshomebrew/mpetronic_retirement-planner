@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Download, Plus, StickyNote, Trash2 } from 'lucide-react';
 import type {
   AppStateInputs,
   TaxWorksheet,
@@ -72,7 +72,37 @@ const ExplanationPopup: React.FC<{ explanation: Explanation }> = ({ explanation 
 
 const newRowId = () => `row_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
-const ROW_GRID_CLASS = 'grid grid-cols-[1fr_8rem_8rem_2rem] gap-2 items-center';
+const ROW_GRID_CLASS = 'grid grid-cols-[1fr_8rem_8rem_2rem_2rem] gap-2 items-center';
+
+/** Note field that grows to fit its text, so a long comment can be read without scrolling. */
+const NoteField: React.FC<{ value: string; label: string; onChange: (value: string) => void }> = ({
+  value,
+  label,
+  onChange,
+}) => {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    // scrollHeight leaves out the borders, which the border-box height includes
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }, [value]);
+
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      rows={3}
+      autoFocus={!value}
+      placeholder="Add a note about this source"
+      aria-label={label}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-full min-h-[4.5rem] resize-none overflow-hidden bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+    />
+  );
+};
 
 interface TaxRowEditorProps {
   categoryLabel: string;
@@ -87,6 +117,9 @@ interface TaxRowEditorProps {
  */
 const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommit, onRemove }) => {
   const [draft, setDraft] = useState<TaxWorksheetRow>(row);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const note = draft.note ?? '';
+  const hasNote = note.trim() !== '';
   // A number field reports its value during the same blur that leaves the row, before state updates
   const draftRef = useRef<TaxWorksheetRow>(row);
 
@@ -103,22 +136,29 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
     if (e.currentTarget.contains(e.relatedTarget)) return;
     const next = draftRef.current;
-    if (next.name !== row.name || next.actual !== row.actual || next.expected !== row.expected) {
+    if (
+      next.name !== row.name ||
+      next.actual !== row.actual ||
+      next.expected !== row.expected ||
+      (next.note ?? '') !== (row.note ?? '')
+    ) {
       onCommit(next);
     }
   };
 
   const handleRemove = () => {
-    const { name, actual, expected } = draftRef.current;
+    const { name, actual, expected, note: draftNote } = draftRef.current;
     const label = name.trim() ? `"${name.trim()}"` : 'this row';
     const total = money((actual ?? 0) + (expected ?? 0));
-    if (window.confirm(`Delete ${label} (${total}) from ${categoryLabel}?`)) {
+    const noteWarning = draftNote?.trim() ? ' Its note will be deleted too.' : '';
+    if (window.confirm(`Delete ${label} (${total}) from ${categoryLabel}?${noteWarning}`)) {
       onRemove();
     }
   };
 
   return (
-    <div className={ROW_GRID_CLASS} onBlur={handleBlur}>
+    <div className="space-y-2" onBlur={handleBlur}>
+    <div className={ROW_GRID_CLASS}>
       <input
         type="text"
         value={draft.name}
@@ -146,12 +186,36 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
       />
       <button
         type="button"
+        onClick={() => setNoteOpen((open) => !open)}
+        className={`p-1.5 cursor-pointer ${
+          hasNote ? 'text-emerald-400 hover:text-emerald-300' : 'text-slate-500 hover:text-slate-300'
+        }`}
+        aria-label={`${hasNote ? 'Edit note for' : 'Add note to'} ${draft.name || 'row'}`}
+        aria-expanded={noteOpen}
+      >
+        <StickyNote className="w-3.5 h-3.5" />
+        {hasNote && !noteOpen && (
+          <HoverPopup align="right" className="w-80 p-3 text-left whitespace-pre-wrap break-words">
+            {note}
+          </HoverPopup>
+        )}
+      </button>
+      <button
+        type="button"
         onClick={handleRemove}
         className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
         aria-label={`Remove ${draft.name || 'row'}`}
       >
         <Trash2 className="w-3.5 h-3.5" />
       </button>
+    </div>
+    {noteOpen && (
+      <NoteField
+        value={note}
+        label={`${categoryLabel} note for ${draft.name || 'row'}`}
+        onChange={(value) => edit({ note: value })}
+      />
+    )}
     </div>
   );
 };
@@ -400,6 +464,7 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
                           <span className="text-[10px] uppercase font-bold text-slate-500">Source</span>
                           <span className="text-[10px] uppercase font-bold text-slate-500">Actual to date</span>
                           <span className="text-[10px] uppercase font-bold text-slate-500">Expected rest</span>
+                          <span />
                           <span />
                         </div>
                         {rows.map((row) => (

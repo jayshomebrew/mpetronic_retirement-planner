@@ -144,6 +144,42 @@ describe('tax ledger', () => {
     expect(rows[pension + 1]).toEqual(['   pension source', '$15,000.00', '$5,000.00', '$20,000.00']);
   });
 
+  it('prints each note below the amounts, numbered to match its source', () => {
+    const sheet: TaxWorksheet = {
+      ...createTaxWorksheet(TAX_YEAR),
+      rows: {
+        taxableInterest: [
+          { id: 'a', name: 'Bank', actual: 5000, expected: null, note: 'Paid monthly.\n\nDecember lands on the 15th.' },
+          { id: 'b', name: 'Credit union', actual: 100, expected: null },
+          { id: 'c', name: 'CD', actual: 800, expected: null, note: '   ' },
+        ],
+        pension: [{ id: 'd', name: 'State pension', actual: 20000, expected: 2000, note: 'Includes the COLA.' }],
+      },
+    };
+    const noted = buildTaxLedger(sheet, evaluateTaxWorksheet(INPUTS, sheet), 'January 1, 2027');
+    const blocks = noted.sections.find((s) => s.title === '1. Amounts entered')!.blocks;
+    const sources = blocks.flatMap((b) => (b.kind === 'table' ? b.rows.map((row) => row[0].trim()) : []));
+    const texts = blocks.flatMap((b) => (b.kind === 'text' ? [b.text] : []));
+    const notes = texts.slice(texts.indexOf('Notes on sources') + 1);
+
+    expect(sources).toContain('Credit union');
+    expect(sources).toContain('CD');
+    expect(sources.filter((name) => /\[\d+\]$/.test(name))).toHaveLength(2);
+    for (const source of sources.filter((name) => /\[\d+\]$/.test(name))) {
+      const marker = source.match(/\[\d+\]$/)![0];
+      expect(notes.some((text) => text.startsWith(marker))).toBe(true);
+    }
+    expect(notes).toContain('Paid monthly.');
+    expect(notes).toContain('December lands on the 15th.');
+    expect(notes).toContain('Includes the COLA.');
+    expect(notes).not.toContain('');
+  });
+
+  it('adds no notes heading when no source has a note', () => {
+    const blocks = ledger.sections.flatMap((s) => s.blocks);
+    expect(blocks.some((b) => b.kind === 'text' && b.text === 'Notes on sources')).toBe(false);
+  });
+
   it('skips groups with nothing entered', () => {
     const titles = tables(section('1.').blocks).map((t) => t.title);
     expect(titles).toContain('Work & Retirement Income');

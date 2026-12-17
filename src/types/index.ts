@@ -532,6 +532,8 @@ export interface TaxWorksheetRow {
   name: string;
   actual: number | null;
   expected: number | null;
+  /** Free-form comment on the source. May span several lines. Never used in any calculation. */
+  note?: string;
 }
 
 /** What a custom conversion target is measured against. */
