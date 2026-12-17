@@ -1,6 +1,6 @@
 // Tax rates & reference data for the Retirement Scenario Optimizer. Federal brackets, deductions and
 // IRMAA tiers live in the year-keyed tables in federalTaxRules.ts.
-import { getFederalRules } from './federalTaxRules';
+import { getFederalRules, getFederalRulesBaseYear, getIrmaaTiersForYear } from './federalTaxRules';
 export type { TaxBracket, IRMAATier } from './federalTaxRules';
 
 /** Additional Medicare Tax rate (IRC 3101(b)(2)) on wages. Thresholds are year-keyed in federalTaxRules.ts. */
@@ -15,8 +15,10 @@ const LATEST_FEDERAL_RULES = getFederalRules();
 const FED_BRACKETS_MFJ = LATEST_FEDERAL_RULES.brackets.mfj;
 const FED_BRACKETS_SINGLE = LATEST_FEDERAL_RULES.brackets.single;
 const FED_STANDARD_DEDUCTION_MFJ = LATEST_FEDERAL_RULES.standardDeduction.mfj;
-const IRMAA_TIERS_MFJ = LATEST_FEDERAL_RULES.irmaaTiers.mfj;
-const IRMAA_TIERS_SINGLE = LATEST_FEDERAL_RULES.irmaaTiers.single;
+// The same fixed year, with that year's published IRMAA table
+const PRESET_IRMAA_TIERS = getIrmaaTiersForYear(getFederalRulesBaseYear()).tiers;
+const IRMAA_TIERS_MFJ = PRESET_IRMAA_TIERS.mfj;
+const IRMAA_TIERS_SINGLE = PRESET_IRMAA_TIERS.single;
 
 /**
  * Net Investment Income Tax (NIIT) Statutory Constants (IRC Section 1411)
@@ -30,6 +32,16 @@ export const STATUTORY_NIIT_THRESHOLD_MFJ = 250000;
 /**
  * Social Security Taxability Statutory Constants (IRC Section 86)
  */
+/** Provisional income is other income plus this share of the Social Security benefit. */
+export const STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE = 0.5;
+/** Share of benefits that becomes taxable between the base amount and the additional amount. */
+export const STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION = 0.5;
+/** Provisional income above which benefits start to be taxable (not inflation indexed). */
+export const STATUTORY_SS_BASE_AMOUNT_SINGLE = 25000;
+export const STATUTORY_SS_BASE_AMOUNT_MFJ = 32000;
+/** Provisional income above which up to 85% of benefits is taxable (not inflation indexed). */
+export const STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE = 34000;
+export const STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ = 44000;
 export const STATUTORY_MAX_TAXABLE_SS_PORTION = 0.85;
 export const STATUTORY_SS_TORPEDO_MULTIPLIER = 1 + STATUTORY_MAX_TAXABLE_SS_PORTION; // 1.85
 
@@ -74,6 +86,8 @@ export interface ConversionTargetPreset {
   jointBase: number;  // Taxable income ceiling for brackets, MAGI ceiling for IRMAA
   singleBase: number; // Single filer equivalent
   targetValue: number; // Preset value passed to inputs.rothConversionTargetValue
+  /** For IRMAA presets: index of the tier whose upper MAGI limit is the target (0 is the Tier 1 boundary). */
+  irmaaTierIndex?: number;
   color: string;
 }
 
@@ -118,10 +132,11 @@ export const CONVERSION_TARGET_PRESETS: ConversionTargetPreset[] = [
   {
     id: 'irmaa_1',
     type: 'irmaa' as const,
+    irmaaTierIndex: 0,
     indexing: 'federal' as const,
     rateLabel: 'Tier 1',
-    shortLabel: `Tier 1 ($${(IRMAA_TIERS_MFJ[0].limit / 1000).toFixed(0)}k)`,
-    description: `IRMAA Tier 1 Cliff ($${IRMAA_TIERS_MFJ[0].limit.toLocaleString()} MAGI)`,
+    shortLabel: 'Tier 1',
+    description: 'IRMAA Tier 1 cliff (limit two years ahead)',
     jointBase: IRMAA_TIERS_MFJ[0].limit,
     singleBase: IRMAA_TIERS_SINGLE[0].limit,
     targetValue: IRMAA_TIERS_MFJ[0].limit,
@@ -130,10 +145,11 @@ export const CONVERSION_TARGET_PRESETS: ConversionTargetPreset[] = [
   {
     id: 'irmaa_2',
     type: 'irmaa' as const,
+    irmaaTierIndex: 1,
     indexing: 'federal' as const,
     rateLabel: 'Tier 2',
-    shortLabel: `Tier 2 ($${(IRMAA_TIERS_MFJ[1].limit / 1000).toFixed(0)}k)`,
-    description: `IRMAA Tier 2 Cliff ($${IRMAA_TIERS_MFJ[1].limit.toLocaleString()} MAGI)`,
+    shortLabel: 'Tier 2',
+    description: 'IRMAA Tier 2 cliff (limit two years ahead)',
     jointBase: IRMAA_TIERS_MFJ[1].limit,
     singleBase: IRMAA_TIERS_SINGLE[1].limit,
     targetValue: IRMAA_TIERS_MFJ[1].limit,
@@ -142,10 +158,11 @@ export const CONVERSION_TARGET_PRESETS: ConversionTargetPreset[] = [
   {
     id: 'irmaa_3',
     type: 'irmaa' as const,
+    irmaaTierIndex: 2,
     indexing: 'federal' as const,
     rateLabel: 'Tier 3',
-    shortLabel: `Tier 3 ($${(IRMAA_TIERS_MFJ[2].limit / 1000).toFixed(0)}k)`,
-    description: `IRMAA Tier 3 Cliff ($${IRMAA_TIERS_MFJ[2].limit.toLocaleString()} MAGI)`,
+    shortLabel: 'Tier 3',
+    description: 'IRMAA Tier 3 cliff (limit two years ahead)',
     jointBase: IRMAA_TIERS_MFJ[2].limit,
     singleBase: IRMAA_TIERS_SINGLE[2].limit,
     targetValue: IRMAA_TIERS_MFJ[2].limit,
@@ -154,10 +171,11 @@ export const CONVERSION_TARGET_PRESETS: ConversionTargetPreset[] = [
   {
     id: 'irmaa_4',
     type: 'irmaa' as const,
+    irmaaTierIndex: 3,
     indexing: 'federal' as const,
     rateLabel: 'Tier 4',
-    shortLabel: `Tier 4 ($${(IRMAA_TIERS_MFJ[3].limit / 1000).toFixed(0)}k)`,
-    description: `IRMAA Tier 4 Cliff ($${IRMAA_TIERS_MFJ[3].limit.toLocaleString()} MAGI)`,
+    shortLabel: 'Tier 4',
+    description: 'IRMAA Tier 4 cliff (limit two years ahead)',
     jointBase: IRMAA_TIERS_MFJ[3].limit,
     singleBase: IRMAA_TIERS_SINGLE[3].limit,
     targetValue: IRMAA_TIERS_MFJ[3].limit,
@@ -166,16 +184,87 @@ export const CONVERSION_TARGET_PRESETS: ConversionTargetPreset[] = [
   {
     id: 'irmaa_5',
     type: 'irmaa' as const,
+    irmaaTierIndex: 4,
     indexing: 'fixed' as const,
     rateLabel: 'Tier 5',
-    shortLabel: 'Tier 5 ($750k)',
-    description: 'IRMAA Tier 5 Cliff ($750,000 MAGI)',
+    shortLabel: 'Tier 5',
+    description: 'IRMAA Tier 5 cliff (limit two years ahead)',
     jointBase: IRMAA_TIERS_MFJ[4].limit,
     singleBase: IRMAA_TIERS_SINGLE[4].limit,
     targetValue: 750000,
     color: IRMAA_TIER_COLORS[5],
   },
 ];
+
+/**
+ * Dollars kept below an IRMAA limit when filling to it. A surcharge tier applies once MAGI exceeds its
+ * limit, and the conversion solver can end a fraction of a cent over, which would cross the cliff.
+ */
+export const IRMAA_TARGET_CUSHION_DOLLARS = 1;
+
+export interface IrmaaTargetContext {
+  /** Conversion year. Its MAGI sets the surcharge two years later, so the target is that later year's limit. */
+  year: number;
+  /** Filing status of the conversion year's return, which is the status IRMAA applies to this MAGI. */
+  isSingle: boolean;
+  /** Simulation CPI factor in the conversion year. */
+  cpiFactor: number;
+  simStartYear: number;
+  cpiRate: number;
+  healthcareRate: number;
+}
+
+/** An IRMAA preset's boundary for a conversion year, with where it came from. */
+export interface IrmaaPresetTarget {
+  /** The tier limit in force in the premium year: the MAGI above which the next surcharge tier applies. */
+  limit: number;
+  /** MAGI to fill to: a dollar under the limit. */
+  targetMAGI: number;
+  /** Calendar year the surcharge is billed: the conversion year plus the lookback. */
+  premiumYear: number;
+  /** Year of the published table the limit came from. */
+  tableYear: number;
+  /** True when the premium year has no published table, so the limit is inflated from an earlier one. */
+  isEstimate: boolean;
+}
+
+/**
+ * Boundary for an IRMAA preset in a conversion year: the tier limit in force in the premium year, which
+ * is when the surcharge is billed. A published table is used as published. Later years are estimated by
+ * carrying the premium year's CPI forward at the plan CPI rate, since the real figure depends on
+ * inflation not yet known when the conversion year is simulated. Returns null for a preset that is not an
+ * IRMAA tier boundary, such as a typed custom target.
+ */
+export function resolveIrmaaPresetTarget(
+  preset: Pick<ConversionTargetPreset, 'irmaaTierIndex'>,
+  context: IrmaaTargetContext
+): IrmaaPresetTarget | null {
+  if (preset.irmaaTierIndex === undefined) return null;
+  const premiumYear = context.year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+  const lookup = getIrmaaTiersForYear(premiumYear, {
+    cpiFactor: context.cpiFactor * Math.pow(1 + context.cpiRate, STATUTORY_IRMAA_LOOKBACK_YEARS),
+    healthcareFactor: Math.pow(1 + context.healthcareRate, premiumYear - context.simStartYear),
+    simStartYear: context.simStartYear,
+    cpiRate: context.cpiRate,
+    healthcareRate: context.healthcareRate,
+  });
+  const limit = (context.isSingle ? lookup.tiers.single : lookup.tiers.mfj)[preset.irmaaTierIndex].limit;
+  return {
+    limit,
+    targetMAGI: limit - IRMAA_TARGET_CUSHION_DOLLARS,
+    premiumYear,
+    tableYear: lookup.tableYear,
+    isEstimate: lookup.isEstimate,
+  };
+}
+
+/** MAGI to fill to for an IRMAA preset in a conversion year, or null when the preset is not a tier boundary. */
+export function getIrmaaPresetTargetMAGI(
+  preset: Pick<ConversionTargetPreset, 'irmaaTierIndex'>,
+  context: IrmaaTargetContext
+): number | null {
+  return resolveIrmaaPresetTarget(preset, context)?.targetMAGI ?? null;
+}
 
 /**
  * True when a typed target equals a preset's bracket ceiling expressed as AGI, that is the taxable income

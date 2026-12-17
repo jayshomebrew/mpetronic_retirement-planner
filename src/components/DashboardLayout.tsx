@@ -47,6 +47,7 @@ interface DashboardLayoutProps {
 const VIEW_TITLES: Record<ActiveViewType, { title: string; category?: string }> = {
   overview: { title: 'Overview & Cash Flow Trajectory', category: 'Workspaces' },
   'taxable-income': { title: 'Taxable Income Planner', category: 'Workspaces' },
+  'tax-worksheet': { title: 'Year-End Tax Worksheet', category: 'Workspaces' },
   'lookback-ledger': { title: 'Lookback Ledger', category: 'Workspaces' },
   'monte-carlo': { title: 'Monte Carlo Stochastic Analysis', category: 'Workspaces' },
   compare: { title: 'Plan Scenario Comparison', category: 'Workspaces' },

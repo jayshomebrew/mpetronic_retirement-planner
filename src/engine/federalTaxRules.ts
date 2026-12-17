@@ -30,8 +30,6 @@ export interface FederalYearRules {
   standardDeduction: FilingStatusRules<number>;
   /** Additional standard deduction for each filer age 65 or older (IRC Section 63(f)). */
   additionalStandardDeductionAged: FilingStatusRules<number>;
-  /** IRMAA MAGI tiers and monthly surcharges per person. The top tier limit is Infinity. */
-  irmaaTiers: FilingStatusRules<IRMAATier[]>;
   /**
    * Payroll and retirement-plan limits, in the dollars of the rule year. Every dollar amount here is
    * multiplied by the index factor in a later simulated year, except the Additional Medicare Tax
@@ -56,6 +54,131 @@ export interface PayrollRules {
    * each employee regardless of filing status. The joint figure applies when the return is settled.
    */
   additionalMedicareThreshold: FilingStatusRules<number>;
+}
+
+/**
+ * IRMAA tiers by the calendar year whose Medicare premiums they set (source: CMS income-related monthly
+ * adjustment amount tables). Add one entry each year when CMS announces the next year's tables. No logic
+ * changes. Tier 5 represents MAGI at or above the top published limit, so its limit is Infinity. The top
+ * published limit is "less than" $750k (joint) or $500k (single), so tier 4 uses the dollar below it.
+ */
+const IRMAA_TIERS_BY_YEAR: Record<number, FilingStatusRules<IRMAATier[]>> = {
+  2026: {
+    mfj: [
+      { tierNumber: 0, limit: 218000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
+      { tierNumber: 1, limit: 274000, inflationIndexed: true, partBSurcharge: 81.20, partDSurcharge: 14.50 },
+      { tierNumber: 2, limit: 342000, inflationIndexed: true, partBSurcharge: 202.90, partDSurcharge: 37.50 },
+      { tierNumber: 3, limit: 410000, inflationIndexed: true, partBSurcharge: 324.60, partDSurcharge: 60.40 },
+      { tierNumber: 4, limit: 749999, inflationIndexed: false, partBSurcharge: 446.30, partDSurcharge: 83.30 },
+      { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 487.00, partDSurcharge: 91.00 },
+    ],
+    single: [
+      { tierNumber: 0, limit: 109000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
+      { tierNumber: 1, limit: 137000, inflationIndexed: true, partBSurcharge: 81.20, partDSurcharge: 14.50 },
+      { tierNumber: 2, limit: 171000, inflationIndexed: true, partBSurcharge: 202.90, partDSurcharge: 37.50 },
+      { tierNumber: 3, limit: 205000, inflationIndexed: true, partBSurcharge: 324.60, partDSurcharge: 60.40 },
+      { tierNumber: 4, limit: 499999, inflationIndexed: false, partBSurcharge: 446.30, partDSurcharge: 83.30 },
+      { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 487.00, partDSurcharge: 91.00 },
+    ],
+  },
+  2027: {
+    mfj: [
+      { tierNumber: 0, limit: 224000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
+      { tierNumber: 1, limit: 282000, inflationIndexed: true, partBSurcharge: 83.70, partDSurcharge: 15.40 },
+      { tierNumber: 2, limit: 354000, inflationIndexed: true, partBSurcharge: 209.40, partDSurcharge: 39.70 },
+      { tierNumber: 3, limit: 424000, inflationIndexed: true, partBSurcharge: 335.00, partDSurcharge: 64.00 },
+      { tierNumber: 4, limit: 749999, inflationIndexed: false, partBSurcharge: 460.60, partDSurcharge: 88.30 },
+      { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 502.40, partDSurcharge: 96.40 },
+    ],
+    single: [
+      { tierNumber: 0, limit: 112000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
+      { tierNumber: 1, limit: 141000, inflationIndexed: true, partBSurcharge: 83.70, partDSurcharge: 15.40 },
+      { tierNumber: 2, limit: 177000, inflationIndexed: true, partBSurcharge: 209.40, partDSurcharge: 39.70 },
+      { tierNumber: 3, limit: 212000, inflationIndexed: true, partBSurcharge: 335.00, partDSurcharge: 64.00 },
+      { tierNumber: 4, limit: 499999, inflationIndexed: false, partBSurcharge: 460.60, partDSurcharge: 88.30 },
+      { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 502.40, partDSurcharge: 96.40 },
+    ],
+  },
+};
+
+/**
+ * How to carry published IRMAA dollars to a simulated premium year when no table is published for it.
+ * Limits grow with CPI and surcharges with healthcare inflation, both measured from the table's own year.
+ */
+export interface IrmaaScaling {
+  /** Simulation CPI factor in the premium year (1.0 in the simulation start year). */
+  cpiFactor: number;
+  /** Simulation healthcare inflation factor in the premium year (1.0 in the simulation start year). */
+  healthcareFactor: number;
+  simStartYear: number;
+  cpiRate: number;
+  healthcareRate: number;
+}
+
+/** The IRMAA tiers that govern a premium year, with the published table they came from. */
+export interface IrmaaTiersForYear {
+  /** Limits and monthly per-person surcharges in the premium year's dollars. The top limit is Infinity. */
+  tiers: FilingStatusRules<IRMAATier[]>;
+  /** Year of the published table the tiers come from: the latest published at or before the premium year. */
+  tableYear: number;
+  /** True when no table is published for the premium year, so an earlier published table stands in for it. */
+  isEstimate: boolean;
+}
+
+function publishedIrmaaYears(): number[] {
+  return Object.keys(IRMAA_TIERS_BY_YEAR).map(Number).sort((a, b) => a - b);
+}
+
+/** Calendar years that have a published IRMAA table, oldest first. */
+export function getPublishedIrmaaTableYears(): number[] {
+  return publishedIrmaaYears();
+}
+
+/** CMS publishes IRMAA MAGI limits rounded to this many dollars, so estimated limits are rounded the same way. */
+const IRMAA_LIMIT_ROUNDING_DOLLARS = 1000;
+
+function scaleIrmaaTiers(tiers: IRMAATier[], limitFactor: number, surchargeFactor: number): IRMAATier[] {
+  return tiers.map((tier) => ({
+    ...tier,
+    // The top cliff is statutory and stays fixed
+    limit:
+      tier.limit === Infinity || !tier.inflationIndexed
+        ? tier.limit
+        : Math.round((tier.limit * limitFactor) / IRMAA_LIMIT_ROUNDING_DOLLARS) * IRMAA_LIMIT_ROUNDING_DOLLARS,
+    partBSurcharge: tier.partBSurcharge * surchargeFactor,
+    partDSurcharge: tier.partDSurcharge * surchargeFactor,
+  }));
+}
+
+/**
+ * The only source of IRMAA tiers for a premium year (the calendar year whose Medicare premiums they set).
+ * A published table is used as published. A year with no published table is estimated from the latest
+ * earlier published table: its limits are inflated with CPI and rounded to the nearest $1,000 as CMS does,
+ * and its surcharges are inflated with healthcare inflation. Without scaling, the published table is
+ * returned in its own dollars, flagged as an estimate when it is from an earlier year than the one asked for.
+ */
+export function getIrmaaTiersForYear(premiumYear: number, scaling?: IrmaaScaling): IrmaaTiersForYear {
+  const years = publishedIrmaaYears();
+  const applicable = years.filter((y) => y <= premiumYear);
+  const tableYear = applicable.length > 0 ? applicable[applicable.length - 1] : years[0];
+  const published = IRMAA_TIERS_BY_YEAR[tableYear];
+  const isEstimate = tableYear < premiumYear;
+  // A published table is used exactly, whatever inflation a simulated path has seen
+  if (!scaling || !isEstimate) return { tiers: published, tableYear, isEstimate };
+
+  // Each factor is re-based from the simulation start year to the table's own year, so only the years
+  // after the latest published one are inflated.
+  const limitFactor = scaling.cpiFactor * Math.pow(1 + scaling.cpiRate, scaling.simStartYear - tableYear);
+  const surchargeFactor =
+    scaling.healthcareFactor * Math.pow(1 + scaling.healthcareRate, scaling.simStartYear - tableYear);
+  return {
+    tiers: {
+      mfj: scaleIrmaaTiers(published.mfj, limitFactor, surchargeFactor),
+      single: scaleIrmaaTiers(published.single, limitFactor, surchargeFactor),
+    },
+    tableYear,
+    isEstimate,
+  };
 }
 
 export const FED_YEAR_RULES: Record<number, FederalYearRules> = {
@@ -95,25 +218,6 @@ export const FED_YEAR_RULES: Record<number, FederalYearRules> = {
     },
     standardDeduction: { mfj: 32200, single: 16100 },
     additionalStandardDeductionAged: { mfj: 1650, single: 2050 },
-    irmaaTiers: {
-      // Tier 5 represents MAGI at or above $750k (MFJ) or $500k (single), so its limit is Infinity
-      mfj: [
-        { tierNumber: 0, limit: 218000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
-        { tierNumber: 1, limit: 274000, inflationIndexed: true, partBSurcharge: 81.20, partDSurcharge: 14.50 },
-        { tierNumber: 2, limit: 342000, inflationIndexed: true, partBSurcharge: 202.90, partDSurcharge: 37.50 },
-        { tierNumber: 3, limit: 410000, inflationIndexed: true, partBSurcharge: 324.60, partDSurcharge: 60.40 },
-        { tierNumber: 4, limit: 749999, inflationIndexed: false, partBSurcharge: 446.30, partDSurcharge: 83.30 },
-        { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 487.00, partDSurcharge: 91.00 },
-      ],
-      single: [
-        { tierNumber: 0, limit: 109000, inflationIndexed: true, partBSurcharge: 0.00, partDSurcharge: 0.00 },
-        { tierNumber: 1, limit: 137000, inflationIndexed: true, partBSurcharge: 81.20, partDSurcharge: 14.50 },
-        { tierNumber: 2, limit: 171000, inflationIndexed: true, partBSurcharge: 202.90, partDSurcharge: 37.50 },
-        { tierNumber: 3, limit: 205000, inflationIndexed: true, partBSurcharge: 324.60, partDSurcharge: 60.40 },
-        { tierNumber: 4, limit: 499999, inflationIndexed: false, partBSurcharge: 446.30, partDSurcharge: 83.30 },
-        { tierNumber: 5, limit: Infinity, inflationIndexed: true, partBSurcharge: 487.00, partDSurcharge: 91.00 },
-      ],
-    },
     // 2026 limits: IRS Notice 2025-67 (plan limits), SSA 2026 wage base, CMS 2026 Part D base premium.
     payroll: {
       elective401kLimit: 24500,
@@ -125,12 +229,6 @@ export const FED_YEAR_RULES: Record<number, FederalYearRules> = {
     qcdAnnualLimit: 111000,
   },
 };
-
-/** IRMAA tier MAGI limit in a simulated year's dollars. The top cliff is statutory and stays fixed. */
-export function indexedIrmaaLimit(tier: IRMAATier, indexFactor: number): number {
-  if (tier.limit === Infinity || !tier.inflationIndexed) return tier.limit;
-  return tier.limit * indexFactor;
-}
 
 /** Rules in force for a tax year: the latest entry at or before it, or the latest entry when no year is given. */
 export function getFederalRules(year?: number): FederalYearRules {
@@ -147,8 +245,8 @@ export function getFederalRulesBaseYear(year?: number): number {
 
 /**
  * Rules for one simulated year paired with the factor that carries their dollar limits to that year.
- * Dollar limits (brackets, deductions, IRMAA tiers) are multiplied by indexFactor. Surcharge amounts and
- * rates are not.
+ * Dollar limits (brackets, deductions) are multiplied by indexFactor. Rates are not. IRMAA tiers are not
+ * part of these rules: getIrmaaTiersForYear supplies them, using published tables where they exist.
  */
 export interface FederalIndexing {
   rules: FederalYearRules;
@@ -199,6 +297,9 @@ export interface MedicareStandardAmounts {
  */
 export const MEDICARE_STANDARD_AMOUNTS_BY_YEAR: Record<number, MedicareStandardAmounts> = {
   2026: { partB: 202.90, partD: 38.99, partBDeductible: 283 },
+  // Part D is plan dependent, so the 2026 national base figure stands in as a default only. Enter your
+  // own plan's premium on the healthcare card.
+  2027: { partB: 209.40, partD: 38.99, partBDeductible: 292 },
 };
 
 /**

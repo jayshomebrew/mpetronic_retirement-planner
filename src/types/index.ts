@@ -499,8 +499,65 @@ export type RothConversionStrategy = 'none' | 'flat' | 'fill-to-target' | 'custo
 /** Which traditional IRA funds Roth conversions: a percent split, or one spouse's IRA drained first. */
 export type RothConversionSourceMode = 'percent' | 'you-first' | 'wife-first';
 
+/** Income, deduction and payment categories of the year-end tax worksheet. */
+export type TaxWorksheetCategoryId =
+  | 'wages'
+  | 'pension'
+  | 'socialSecurity'
+  | 'iraWithdrawals'
+  | 'rothConversions'
+  | 'taxableInterest'
+  | 'treasuryInterest'
+  | 'taxExemptInterest'
+  | 'ordinaryDividends'
+  | 'qualifiedDividends'
+  | 'shortTermGains'
+  | 'longTermGains'
+  | 'capitalLossCarryover'
+  | 'otherIncome'
+  | 'hsaContributions'
+  | 'iraContributions'
+  | 'qcds'
+  | 'propertyTaxes'
+  | 'mortgageInterest'
+  | 'charitableGifts'
+  | 'federalWithholding'
+  | 'federalEstimated'
+  | 'stateWithholding'
+  | 'stateEstimated';
+
+/** One named source within a category, split into what has happened and what is still expected. */
+export interface TaxWorksheetRow {
+  id: string;
+  name: string;
+  actual: number | null;
+  expected: number | null;
+  /** Free-form comment on the source. May span several lines. Never used in any calculation. */
+  note?: string;
+}
+
+/** What a custom conversion target is measured against. */
+export type TaxWorksheetTargetBasis = 'magi' | 'taxableIncome';
+
+export interface TaxWorksheet {
+  taxYear: number;
+  rows: Partial<Record<TaxWorksheetCategoryId, TaxWorksheetRow[]>>;
+  /** Dollars held back from the conversion room. */
+  safetyBuffer: number | null;
+  selectedTargetId: string;
+  customTargetAmount: number | null;
+  customTargetBasis: TaxWorksheetTargetBasis;
+  /**
+   * Your own IRMAA MAGI limits, by tier number (the limit at the top of that tier). Used only when no
+   * IRMAA table is published for the premium year; a tier left out keeps the latest published limit.
+   */
+  irmaaLimitOverrides?: Record<number, number>;
+}
+
 export interface AppStateInputs {
   isConfigured: boolean;
+  /** Year-end tax worksheets by tax year. Standalone: the projection never reads them. */
+  taxWorksheets?: Record<number, TaxWorksheet>;
   ssReductions?: SSReductionConfig;
   isSingleFiler: boolean;
   simulationStartYear?: number | null; // Configured base simulation start year (defaults to current year when initialized)

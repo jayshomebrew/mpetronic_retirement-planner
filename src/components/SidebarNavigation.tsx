@@ -27,12 +27,14 @@ import {
   Smartphone,
   Cloud,
   ArrowLeftRight,
+  Receipt,
 } from 'lucide-react';
 import { getVersionInfo } from '../utils/version';
 
 export type ActiveViewType =
   | 'overview'
   | 'taxable-income'
+  | 'tax-worksheet'
   | 'lookback-ledger'
   | 'monte-carlo'
   | 'compare'
@@ -72,6 +74,13 @@ const PRIMARY_NAV_ITEMS: NavItem[] = [
     shortLabel: 'Taxable',
     icon: Calculator,
     description: 'Brackets & IRMAA tiers',
+  },
+  {
+    id: 'tax-worksheet',
+    label: 'Year-End Tax Worksheet',
+    shortLabel: 'Tax Sheet',
+    icon: Receipt,
+    description: 'Actual income & Roth room',
   },
   {
     id: 'lookback-ledger',

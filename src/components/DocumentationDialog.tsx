@@ -329,6 +329,63 @@ export const DocumentationDialog: React.FC<DocumentationDialogProps> = ({
       ),
     },
     {
+      id: 'tax-worksheet',
+      title: 'Year-End Tax Worksheet',
+      category: 'Workspaces',
+      icon: ShieldAlert,
+      badge: 'Actual Income',
+      keywords: ['year-end', 'tax worksheet', 'actuals', 'dividends', 'interest', 'capital gains', 'roth conversion room', 'irmaa', 'bracket', 'safety buffer', 'withholding'],
+      content: (
+        <div className="space-y-4 text-xs text-slate-400 leading-relaxed">
+          <p>
+            Use this worksheet late in the year to work out your tax bill from what you actually earned, and
+            how much more you can convert to Roth before December 31.
+          </p>
+          <ol className="list-decimal pl-5 space-y-2">
+            <li>
+              In each category, add one row per source. Enter what has been received so far and what you still
+              expect. December dividends and fund capital gain distributions are often large.
+            </li>
+            <li>Enter withholding and estimated payments to see what you still owe.</li>
+            <li>Optionally set a safety buffer, which is held back from the conversion amount.</li>
+            <li>
+              Pick a target in the Conversion Targets table: the top of a tax bracket, staying below an IRMAA
+              tier, or your own limit.
+            </li>
+          </ol>
+          <p>
+            Bracket targets are measured on ordinary taxable income, so qualified dividends and long-term gains
+            do not use up bracket room. IRMAA targets are measured on MAGI, which includes tax-exempt interest,
+            and use the latest published thresholds.
+          </p>
+          <p>
+            Your income this year sets Medicare premiums two years later, so IRMAA is compared with the
+            thresholds for that later year. When CMS has not published them yet, the worksheet shows an amber
+            warning, marks the IRMAA rows as estimates, and uses the newest published table, whose limits are
+            likely lower than the real ones. In that case you can type your own estimate of the limit for any
+            tier. Leave a box empty to keep the published figure. Your limits are saved with that year's
+            worksheet and listed in the PDF ledger. Part D surcharges follow the published tables, but your
+            actual Part D plan premium depends on your plan, so enter it on the healthcare card.
+          </p>
+          <p>
+            Hover over any figure in the "You can still convert" panel, including the headline amount, to see
+            the step-by-step math behind it: the income that makes up MAGI, how taxable income is reached, the
+            parts of the tax, and how the balance owed is worked out.
+          </p>
+          <p>
+            Use "Download PDF ledger" at the top of the page to save the whole calculation as a PDF. It lists
+            every amount you entered, then shows each step: income to MAGI, deductions to taxable income,
+            federal tax bracket by bracket, state tax, the IRMAA tiers, the conversion room for every target,
+            and the balance owed, with and without the conversion. Keep it with your tax records.
+          </p>
+          <p>
+            The result is a planning estimate. It leaves out AMT, tax credits and underpayment penalties.
+            Entries are saved with your plan by tax year and never change your long-term projection.
+          </p>
+        </div>
+      ),
+    },
+    {
       id: 'workspace-2',
       title: 'Workspace 2: Lookback Ledger',
       category: 'Workspaces',

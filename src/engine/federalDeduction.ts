@@ -61,13 +61,24 @@ export function getEffectiveSaltCap(year: number, magi: number): number {
 
 /** OBBBA senior deduction for a tax year after the MAGI phase-out. Zero outside the enhanced years. */
 export function getSeniorDeduction(year: number, isSingle: boolean, agedFilerCount: number, magi: number): number {
-  if (year < OBBBA_SENIOR_DEDUCTION_FIRST_YEAR || year > OBBBA_SENIOR_DEDUCTION_LAST_YEAR) return 0;
-  const threshold = isSingle
+  const { gross, phaseoutThreshold } = getSeniorDeductionTerms(year, isSingle, agedFilerCount);
+  const reduction = OBBBA_SENIOR_DEDUCTION_PHASEOUT_RATE * Math.max(0, magi - phaseoutThreshold);
+  return Math.max(0, gross - reduction);
+}
+
+/** The senior deduction before its phase-out, and the MAGI where the phase-out begins. Zero gross outside the enhanced years. */
+export function getSeniorDeductionTerms(
+  year: number,
+  isSingle: boolean,
+  agedFilerCount: number
+): { gross: number; phaseoutThreshold: number } {
+  const phaseoutThreshold = isSingle
     ? OBBBA_SENIOR_DEDUCTION_PHASEOUT_THRESHOLD_SINGLE
     : OBBBA_SENIOR_DEDUCTION_PHASEOUT_THRESHOLD_MFJ;
-  const gross = OBBBA_SENIOR_DEDUCTION_PER_FILER * agedFilerCount;
-  const reduction = OBBBA_SENIOR_DEDUCTION_PHASEOUT_RATE * Math.max(0, magi - threshold);
-  return Math.max(0, gross - reduction);
+  if (year < OBBBA_SENIOR_DEDUCTION_FIRST_YEAR || year > OBBBA_SENIOR_DEDUCTION_LAST_YEAR) {
+    return { gross: 0, phaseoutThreshold };
+  }
+  return { gross: OBBBA_SENIOR_DEDUCTION_PER_FILER * agedFilerCount, phaseoutThreshold };
 }
 
 export interface FederalDeductionParams {
@@ -83,6 +94,8 @@ export interface FederalDeductionParams {
   propertyTax: number;
   /** Non-QCD charitable gifts in nominal dollars. */
   nonQcdTithe: number;
+  /** Deductible home mortgage interest in nominal dollars. */
+  mortgageInterest?: number;
 }
 
 export interface FederalDeductionResult {
@@ -100,7 +113,7 @@ export interface FederalDeductionResult {
  * plus the OBBBA senior deduction, which applies either way.
  */
 export function calculateFederalDeduction(params: FederalDeductionParams): FederalDeductionResult {
-  const { year, isSingle, federal, agedFilerCount, fedAGI, stateIncomeTax, propertyTax, nonQcdTithe } = params;
+  const { year, isSingle, federal, agedFilerCount, fedAGI, stateIncomeTax, propertyTax, nonQcdTithe, mortgageInterest = 0 } = params;
 
   const status = isSingle ? 'single' : 'mfj';
   const baseStandard = federal.rules.standardDeduction[status] * federal.indexFactor;
@@ -119,7 +132,7 @@ export function calculateFederalDeduction(params: FederalDeductionParams): Feder
   const itemizedCharity = charitableRulesApply
     ? Math.max(0, nonQcdTithe - OBBBA_CHARITABLE_ITEMIZED_AGI_FLOOR_RATE * Math.max(0, fedAGI))
     : nonQcdTithe;
-  const itemizedDeduction = saltDeduction + itemizedCharity;
+  const itemizedDeduction = saltDeduction + itemizedCharity + mortgageInterest;
 
   const usesItemized = itemizedDeduction > standardDeduction + nonItemizerCharity;
   const seniorDeduction = getSeniorDeduction(year, isSingle, agedFilerCount, fedAGI);

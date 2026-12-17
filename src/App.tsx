@@ -29,6 +29,8 @@ import { useActiveView } from './hooks/useActiveView';
 import { ParametersWorkspace } from './components/ParametersWorkspace';
 import { BracketMapChart } from './components/BracketMapChart';
 import { TaxableIncomeWorkspace } from './components/TaxableIncomeWorkspace';
+import { TaxWorksheetWorkspace } from './components/TaxWorksheetWorkspace';
+import { isSameForProjection } from './shared/utils/projectionInputs';
 import { LookbackLedgerTable } from './components/LookbackLedgerTable';
 import { MonteCarloWorkspace } from './components/MonteCarloWorkspace';
 import { PlanComparisonWorkspace } from './components/PlanComparisonWorkspace';
@@ -616,9 +618,14 @@ function App() {
   }, [setActiveView]);
 
   // Defer heavy mathematical calculations to maintain 60+ FPS UI responsiveness during slider drag/typing
-  const deferredInputs = useDeferredValue(activeInputs);
+  // The simulations keep their previous inputs when an edit cannot change their results
+  const [projectionInputs, setProjectionInputs] = useState<AppStateInputs>(activeInputs);
+  if (!isSameForProjection(projectionInputs, activeInputs)) {
+    setProjectionInputs(activeInputs);
+  }
+  const deferredInputs = useDeferredValue(projectionInputs);
   const [isSimulatingMC, setIsSimulatingMC] = useState(false);
-  const isSimulating = activeInputs !== deferredInputs || isSimulatingMC;
+  const isSimulating = projectionInputs !== deferredInputs || isSimulatingMC;
 
   // Global persisted scenario for all worksheets
   const [globalScenario, setGlobalScenario] = useLocalStorage<'flat' | 'p10' | 'p50' | 'p90'>(
@@ -1067,6 +1074,14 @@ function App() {
             onInputsChange={handleInputsChange}
             selectedQuickFill={selectedQuickFill}
             setSelectedQuickFill={setSelectedQuickFill}
+          />
+        )}
+
+        {/* Year-End Tax Worksheet */}
+        {activeView === 'tax-worksheet' && (
+          <TaxWorksheetWorkspace
+            inputs={activeInputs}
+            onInputsChange={handleInputsChange}
           />
         )}
 

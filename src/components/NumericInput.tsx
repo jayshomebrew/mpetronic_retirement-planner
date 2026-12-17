@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { parseNumberText } from '../utils/formatters';
 
 export interface NumericInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> {
   value: number | null | undefined;
@@ -68,14 +69,14 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   }, [value, allowDecimals, decimalPlaces, fixedDecimals]);
 
   const commitValue = () => {
-    const trimmed = localStr.trim();
-    if (trimmed === '' || isNaN(Number(trimmed))) {
+    const parsed = parseNumberText(localStr);
+    if (parsed === null) {
       if (value !== null && value !== undefined) {
         onChange(null);
       }
       setLocalStr('');
     } else {
-      let num = Number(trimmed);
+      let num = parsed;
       if (allowDecimals) {
         const factor = Math.pow(10, decimalPlaces);
         num = Math.round((num + Number.EPSILON) * factor) / factor;

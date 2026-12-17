@@ -1,15 +1,27 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   FED_YEAR_RULES,
   FederalYearRules,
+  IrmaaScaling,
+  getIrmaaTiersForYear,
+  getPublishedIrmaaTableYears,
   federalIndexFactor,
   getFederalIndexing,
   getFederalRules,
   getFederalRulesBaseYear,
-  indexedIrmaaLimit,
 } from './federalTaxRules';
 import { calculateFedTax, runRetirementSimulation } from './simulationEngine';
-import { CONVERSION_TARGET_PRESETS, presetIndexFactor } from './taxRates';
+import {
+  CONVERSION_TARGET_PRESETS,
+  IRMAA_TARGET_CUSHION_DOLLARS,
+  STATUTORY_IRMAA_LOOKBACK_YEARS,
+  getIrmaaPresetTargetMAGI,
+  getTargetPresetInfo,
+  presetIndexFactor,
+  resolveIrmaaPresetTarget,
+} from './taxRates';
 import { AppStateInputs } from '../types';
 import { MEDICARE_STANDARD_AMOUNTS_BY_YEAR, getMedicareStandardAmounts } from './federalTaxRules';
 
@@ -80,15 +92,26 @@ describe('federal year-keyed rule tables', () => {
 const NON_2026_START_YEAR = 2028;
 const IRMAA_TIER_1_PRESET_ID = 'irmaa_1';
 const IRMAA_TOP_CLIFF_TIER_INDEX = 4;
+const IRMAA_LIMIT_ROUNDING = 1000;
 const MAGI_TARGET_TOLERANCE = 1.0;
 
 describe('IRMAA top cliff and target presets', () => {
-  it('indexes tier limits except the statutory top cliff', () => {
-    const tiers = getFederalRules(2026).irmaaTiers.mfj;
+  it('indexes estimated tier limits, rounded to $1,000, except the statutory top cliff', () => {
+    const latestYear = getPublishedIrmaaTableYears().slice(-1)[0];
+    const published = getIrmaaTiersForYear(latestYear).tiers.mfj;
     const factor = 1.1;
-    expect(indexedIrmaaLimit(tiers[0], factor)).toBeCloseTo(tiers[0].limit * factor, 6);
-    expect(indexedIrmaaLimit(tiers[IRMAA_TOP_CLIFF_TIER_INDEX], factor)).toBe(tiers[IRMAA_TOP_CLIFF_TIER_INDEX].limit);
-    expect(indexedIrmaaLimit(tiers[tiers.length - 1], factor)).toBe(Infinity);
+    const lookup = getIrmaaTiersForYear(latestYear + 1, {
+      cpiFactor: factor,
+      healthcareFactor: 1,
+      simStartYear: latestYear,
+      cpiRate: CPI_RATE,
+      healthcareRate: 0,
+    });
+    expect(lookup.isEstimate).toBe(true);
+    const tiers = lookup.tiers.mfj;
+    expect(tiers[0].limit).toBe(Math.round((published[0].limit * factor) / IRMAA_LIMIT_ROUNDING) * IRMAA_LIMIT_ROUNDING);
+    expect(tiers[IRMAA_TOP_CLIFF_TIER_INDEX].limit).toBe(published[IRMAA_TOP_CLIFF_TIER_INDEX].limit);
+    expect(tiers[tiers.length - 1].limit).toBe(Infinity);
   });
 
   it('picks the index factor from the preset indexing mode', () => {
@@ -119,14 +142,99 @@ describe('IRMAA top cliff and target presets', () => {
       isConfigured: true,
       isSingleFiler: false,
     };
-    const tier0Limit = getFederalRules(2026).irmaaTiers.mfj[0].limit;
+    const tier0Limit = getIrmaaTiersForYear(FIRST_RULE_YEAR).tiers.mfj[0].limit;
     const rows = runRetirementSimulation(inputs).filter((r) => r.year >= NON_2026_START_YEAR && r.year <= NON_2026_START_YEAR + 3);
     for (const row of rows) {
-      const expectedMAGI = tier0Limit * row.federalIndexFactor!;
-      // Starting in 2028, the 2026 limit is already two years of CPI above its published value
-      expect(row.federalIndexFactor!).toBeGreaterThan(row.cpiFactor);
-      expect(Math.abs(row.magi - expectedMAGI)).toBeLessThanOrEqual(MAGI_TARGET_TOLERANCE);
+      // The MAGI is judged two years later, so the target is that premium year's limit, estimated from the
+      // latest published table because none is published that far out
+      const premiumYear = row.year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+      const premiumLimit = getIrmaaTiersForYear(premiumYear, {
+        cpiFactor: row.cpiFactor * Math.pow(1 + CPI_RATE, STATUTORY_IRMAA_LOOKBACK_YEARS),
+        healthcareFactor: 1,
+        simStartYear: NON_2026_START_YEAR,
+        cpiRate: CPI_RATE,
+        healthcareRate: 0.05,
+      }).tiers.mfj[0].limit;
+      expect(Math.abs(row.magi - (premiumLimit - IRMAA_TARGET_CUSHION_DOLLARS))).toBeLessThanOrEqual(MAGI_TARGET_TOLERANCE);
+      // That is above the old target, which carried the 2026 limit only to the conversion year
+      expect(premiumLimit).toBeGreaterThan(tier0Limit * row.federalIndexFactor!);
     }
+  });
+
+  it('fills to just under the top IRMAA cliff rather than onto it', () => {
+    const topPreset = CONVERSION_TARGET_PRESETS.find((p) => p.id === 'irmaa_5')!;
+    const target = getIrmaaPresetTargetMAGI(topPreset, {
+      year: FIRST_RULE_YEAR,
+      isSingle: false,
+      cpiFactor: 1,
+      simStartYear: FIRST_RULE_YEAR,
+      cpiRate: CPI_RATE,
+      healthcareRate: 0.05,
+    });
+    const premiumTiers = getIrmaaTiersForYear(FIRST_RULE_YEAR + STATUTORY_IRMAA_LOOKBACK_YEARS).tiers.mfj;
+    // Tier 5 starts above the tier 4 limit, so the target stays a dollar below it
+    expect(target).toBe(premiumTiers[IRMAA_TOP_CLIFF_TIER_INDEX].limit - IRMAA_TARGET_CUSHION_DOLLARS);
+  });
+
+  describe('IRMAA preset target details', () => {
+    const latestTableYear = getPublishedIrmaaTableYears().slice(-1)[0];
+    const tier1Preset = CONVERSION_TARGET_PRESETS.find((p) => p.id === IRMAA_TIER_1_PRESET_ID)!;
+    const contextFor = (year: number) => ({
+      year,
+      isSingle: false,
+      cpiFactor: Math.pow(1 + CPI_RATE, year - FIRST_RULE_YEAR),
+      simStartYear: FIRST_RULE_YEAR,
+      cpiRate: CPI_RATE,
+      healthcareRate: 0.05,
+    });
+
+    it('uses the published table, unflagged, when the premium year has one', () => {
+      const year = latestTableYear - STATUTORY_IRMAA_LOOKBACK_YEARS;
+      const target = resolveIrmaaPresetTarget(tier1Preset, contextFor(year))!;
+      expect(target.premiumYear).toBe(latestTableYear);
+      expect(target.tableYear).toBe(latestTableYear);
+      expect(target.isEstimate).toBe(false);
+      expect(target.limit).toBe(getIrmaaTiersForYear(latestTableYear).tiers.mfj[0].limit);
+      expect(target.targetMAGI).toBe(target.limit - IRMAA_TARGET_CUSHION_DOLLARS);
+    });
+
+    it('estimates from the latest table, flagged, and names the later premium year', () => {
+      const yearsPast = 3;
+      const year = latestTableYear - STATUTORY_IRMAA_LOOKBACK_YEARS + yearsPast;
+      const target = resolveIrmaaPresetTarget(tier1Preset, contextFor(year))!;
+      expect(target.premiumYear).toBe(latestTableYear + yearsPast);
+      expect(target.tableYear).toBe(latestTableYear);
+      expect(target.isEstimate).toBe(true);
+      expect(target.limit).toBeGreaterThan(getIrmaaTiersForYear(latestTableYear).tiers.mfj[0].limit);
+      expect(target.limit % IRMAA_LIMIT_ROUNDING).toBe(0);
+    });
+
+    it('rises each year as the premium year moves out', () => {
+      const years = [2028, 2029, 2030, 2031];
+      const limits = years.map((y) => resolveIrmaaPresetTarget(tier1Preset, contextFor(y))!.limit);
+      limits.slice(1).forEach((limit, i) => expect(limit).toBeGreaterThan(limits[i]));
+    });
+
+    it('labels IRMAA presets without a dollar figure', () => {
+      for (const preset of CONVERSION_TARGET_PRESETS.filter((p) => p.type === 'irmaa')) {
+        expect(preset.shortLabel).toMatch(/^Tier \d$/);
+        expect(preset.description).not.toMatch(/\$/);
+      }
+    });
+  });
+
+  it('leaves a typed custom target to the start-year indexing path', () => {
+    const custom = getTargetPresetInfo(123456)!;
+    expect(
+      getIrmaaPresetTargetMAGI(custom, {
+        year: FIRST_RULE_YEAR,
+        isSingle: false,
+        cpiFactor: 1,
+        simStartYear: FIRST_RULE_YEAR,
+        cpiRate: CPI_RATE,
+        healthcareRate: 0.05,
+      })
+    ).toBeNull();
   });
 });
 
@@ -244,5 +352,118 @@ describe('Medicare standard amounts by year', () => {
     } finally {
       delete MEDICARE_STANDARD_AMOUNTS_BY_YEAR[2028];
     }
+  });
+});
+
+describe('IRMAA tables by year', () => {
+  const years = getPublishedIrmaaTableYears();
+  const latestYear = years[years.length - 1];
+  const STATUSES = ['mfj', 'single'] as const;
+  const HEALTHCARE_RATE = 0.05;
+  const published = (year: number) => getIrmaaTiersForYear(year).tiers;
+  // Scaling for a premium year in a simulation that starts at the first published table year
+  const scalingFor = (year: number): IrmaaScaling => ({
+    cpiFactor: Math.pow(1 + CPI_RATE, year - years[0]),
+    healthcareFactor: Math.pow(1 + HEALTHCARE_RATE, year - years[0]),
+    simStartYear: years[0],
+    cpiRate: CPI_RATE,
+    healthcareRate: HEALTHCARE_RATE,
+  });
+
+  it('keeps every year well formed: rising limits, rising surcharges, no surcharge in tier 0, open top tier', () => {
+    for (const year of years) {
+      for (const status of STATUSES) {
+        const tiers = published(year)[status];
+        expect(tiers[0].partBSurcharge + tiers[0].partDSurcharge).toBe(0);
+        expect(tiers[tiers.length - 1].limit).toBe(Infinity);
+        tiers.forEach((tier, index) => {
+          expect(tier.tierNumber).toBe(index);
+          if (index === 0) return;
+          expect(tier.limit).toBeGreaterThan(tiers[index - 1].limit);
+          expect(tier.partBSurcharge).toBeGreaterThan(tiers[index - 1].partBSurcharge);
+          expect(tier.partDSurcharge).toBeGreaterThan(tiers[index - 1].partDSurcharge);
+        });
+      }
+    }
+  });
+
+  it('has joint limits above single limits in each tier', () => {
+    for (const year of years) {
+      const { mfj, single } = published(year);
+      mfj.slice(0, -1).forEach((tier, index) => expect(tier.limit).toBeGreaterThan(single[index].limit));
+    }
+  });
+
+  it('uses the table for the premium year when one is published', () => {
+    const lookup = getIrmaaTiersForYear(latestYear);
+    expect(lookup.tableYear).toBe(latestYear);
+    expect(lookup.isEstimate).toBe(false);
+    expect(lookup.tiers).toBe(published(latestYear));
+  });
+
+  it('falls back to the latest table and flags it when the premium year is not published', () => {
+    const lookup = getIrmaaTiersForYear(latestYear + 2);
+    expect(lookup.tableYear).toBe(latestYear);
+    expect(lookup.isEstimate).toBe(true);
+  });
+
+  it('uses the earliest table, without flagging it, for a year before any table', () => {
+    const lookup = getIrmaaTiersForYear(years[0] - 5);
+    expect(lookup.tableYear).toBe(years[0]);
+    expect(lookup.isEstimate).toBe(false);
+  });
+
+  it('uses the published limits and surcharges exactly for a published year, whatever the inflation', () => {
+    for (const year of years) {
+      const lookup = getIrmaaTiersForYear(year, scalingFor(year));
+      expect(lookup.isEstimate).toBe(false);
+      for (const status of STATUSES) {
+        lookup.tiers[status].forEach((tier, index) => {
+          const expected = published(year)[status][index];
+          expect(tier.limit).toBeCloseTo(expected.limit, 6);
+          expect(tier.partBSurcharge).toBeCloseTo(expected.partBSurcharge, 6);
+          expect(tier.partDSurcharge).toBeCloseTo(expected.partDSurcharge, 6);
+        });
+      }
+    }
+  });
+
+  it('estimates a later year by inflating the latest published table, not an older one', () => {
+    const yearsBeyond = 3;
+    const year = latestYear + yearsBeyond;
+    const lookup = getIrmaaTiersForYear(year, scalingFor(year));
+    expect(lookup.tableYear).toBe(latestYear);
+    expect(lookup.isEstimate).toBe(true);
+    const latest = published(latestYear).mfj;
+    lookup.tiers.mfj.forEach((tier, index) => {
+      if (latest[index].inflationIndexed && latest[index].limit !== Infinity) {
+        const inflated = latest[index].limit * Math.pow(1 + CPI_RATE, yearsBeyond);
+        expect(tier.limit).toBe(Math.round(inflated / IRMAA_LIMIT_ROUNDING) * IRMAA_LIMIT_ROUNDING);
+      } else {
+        expect(tier.limit).toBe(latest[index].limit);
+      }
+      expect(tier.partBSurcharge).toBeCloseTo(latest[index].partBSurcharge * Math.pow(1 + HEALTHCARE_RATE, yearsBeyond), 6);
+    });
+  });
+});
+
+describe('IRMAA table access', () => {
+  const SOURCE_ROOT = join(__dirname, '..');
+  const TABLE_MODULE = join(SOURCE_ROOT, 'engine', 'federalTaxRules.ts');
+  const FORBIDDEN = [/IRMAA_TIERS_BY_YEAR/, /indexedIrmaaLimit/];
+
+  function sourceFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return sourceFiles(path);
+      return /\.(ts|tsx)$/.test(entry.name) ? [path] : [];
+    });
+  }
+
+  it('lets only the tax rules module read the raw IRMAA tables or index their limits itself', () => {
+    const offenders = sourceFiles(SOURCE_ROOT)
+      .filter((file) => file !== TABLE_MODULE && !file.endsWith('federalTaxRules.test.ts'))
+      .filter((file) => FORBIDDEN.some((pattern) => pattern.test(readFileSync(file, 'utf8'))));
+    expect(offenders).toEqual([]);
   });
 });

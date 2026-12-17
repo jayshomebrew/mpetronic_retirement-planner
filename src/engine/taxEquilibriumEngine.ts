@@ -1,5 +1,5 @@
 import { AppStateInputs, SimulationResultRow, LockedReturnSequence, getSimulationStartYear } from '../types';
-import { runRetirementSimulation } from './simulationEngine';
+import { getIrmaaTiersForRow, runRetirementSimulation } from './simulationEngine';
 import {
   STATUTORY_NIIT_RATE,
   STATUTORY_NIIT_THRESHOLD_SINGLE,
@@ -10,7 +10,7 @@ import {
   STATUTORY_MEDICARE_ELIGIBILITY_AGE,
 } from './taxRates';
 import { getStateTaxProfile } from './stateTaxRegistry';
-import { getFederalRules, indexedIrmaaLimit } from './federalTaxRules';
+import { getFederalRules } from './federalTaxRules';
 
 /**
  * Conversion Search Step Sizes for Coarse-to-Fine Convergence
@@ -331,24 +331,37 @@ export function calculateTaxEquilibriumSchedule(
         // Compute marginal rate on this step
         solvedSchedule[year] = currentOptimalConversion;
         const curEval = evaluatePlanTaxCostForYear(inputs, overrideSequence, solvedSchedule, year);
-        const incrementalCost = nextEval.totalDrag - curEval.totalDrag;
-        const marginalRate = incrementalCost / step;
+        // Judge the step by the cost of its top-dollar increment, not its block average. A coarse
+        // step that crosses a bracket boundary would otherwise pass on its blended rate.
+        const topIncrement = Math.min(step, FINE_CONVERSION_STEP);
+        let topCost = nextEval.totalDrag - curEval.totalDrag;
+        if (topIncrement < step) {
+          solvedSchedule[year] = nextConversion - topIncrement;
+          const belowTopEval = evaluatePlanTaxCostForYear(inputs, overrideSequence, solvedSchedule, year);
+          topCost = nextEval.totalDrag - belowTopEval.totalDrag;
+        }
+        const marginalRate = topCost / topIncrement;
+        solvedSchedule[year] = currentOptimalConversion;
 
         // Did we hit an IRMAA cliff or 0% LTCG threshold?
         const deltaIRMAA = nextEval.lookbackIRMAA - curEval.lookbackIRMAA;
         if (deltaIRMAA > 0 && deltaIRMAA / step > IRMAA_CLIFF_DRAG_DETECTION_THRESHOLD) {
           limitingFactor = 'IRMAA Cliff Boundary';
           const isSingle = curEval.irmaaRow?.irmaaUsesSingleTiers ?? inputs.isSingleFiler;
-          const irmaaRules = getFederalRules(year).irmaaTiers;
-          const tiers = isSingle ? irmaaRules.single : irmaaRules.mfj;
+          // The surcharge is billed in the premium year, so its tier limits are that year's, as the
+          // simulation assigned them (published table if one exists, otherwise an inflated estimate).
+          const lookbackYear = year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+          const irmaaTierSet = getIrmaaTiersForRow(
+            { year: lookbackYear, cpiFactor: nextEval.irmaaRow?.cpiFactor || 1 },
+            inputs
+          ).tiers;
+          const tiers = isSingle ? irmaaTierSet.single : irmaaTierSet.mfj;
           const nextTierNum = nextEval.irmaaRow?.surchargeTier && nextEval.irmaaRow.surchargeTier > 0 
             ? nextEval.irmaaRow.surchargeTier 
             : 1;
           limitingTier = nextTierNum;
           const prevTierIndex = Math.max(0, nextTierNum - 1);
-          const cpiFactor = curEval.ledgerRow?.federalIndexFactor ?? (curEval.ledgerRow?.cpiFactor || 1);
-          limitingThreshold = indexedIrmaaLimit(tiers[prevTierIndex] ?? tiers[0], cpiFactor);
-          const lookbackYear = year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+          limitingThreshold = (tiers[prevTierIndex] ?? tiers[0]).limit;
           const formattedThreshold = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(limitingThreshold);
           const formattedDelta = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(deltaIRMAA);
           limitingDetail = `Converting more would push MAGI across the IRMAA Tier ${nextTierNum} boundary (${formattedThreshold}), adding ${formattedDelta}/yr in Medicare Part B & D surcharges in ${lookbackYear} (2-year lookback).`;
@@ -359,7 +372,10 @@ export function calculateTaxEquilibriumSchedule(
           limitingFactor = 'Matched Future TE Benchmark';
           limitingTier = undefined;
           limitingThreshold = undefined;
-          limitingDetail = `Marginal tax cost of conversion (${(marginalRate * 100).toFixed(1)}%) reached the dynamic future RMD hurdle rate (${(dynamicHurdleRate * 100).toFixed(1)}%). Converting more would pay higher taxes now than taking future RMDs.`;
+          const acceptedText = lastMarginalRate > 0
+            ? `The last converted dollar cost ${(lastMarginalRate * 100).toFixed(1)}%, but the `
+            : 'The ';
+          limitingDetail = `${acceptedText}next $${FINE_CONVERSION_STEP.toLocaleString('en-US')} of conversion would cost ${(marginalRate * 100).toFixed(1)}%, above the dynamic future RMD hurdle rate (${(dynamicHurdleRate * 100).toFixed(1)}%). Converting more would pay higher taxes now than taking future RMDs.`;
           break;
         }
 

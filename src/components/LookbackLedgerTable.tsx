@@ -1,101 +1,20 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SimulationResultRow, AppStateInputs, getSimulationStartYear, DEFAULT_YOUR_LONGEVITY_AGE, DEFAULT_WIFE_LONGEVITY_AGE } from '../types';
 import { TableProperties, Info, AlertTriangle, X } from 'lucide-react';
-import { getFederalIndexing, getFederalRules, indexedIrmaaLimit } from '../engine/federalTaxRules';
-import { calculateFedTaxWithLTCG, calculateTaxableSS } from '../engine/simulationEngine';
+import { getFederalIndexing } from '../engine/federalTaxRules';
+import { calculateFedTaxWithLTCG, calculateTaxableSS, getIrmaaTiersForRow } from '../engine/simulationEngine';
 import { calculateStateAndLocalTax, calculatePensionExclusion, resolveActiveJurisdiction } from '../engine/stateTaxRegistry';
 import { countAgedFilers } from '../engine/federalDeduction';
+import { STATUTORY_IRMAA_LOOKBACK_YEARS } from '../engine/taxRates';
 import { RowInspectionDialog } from './RowInspectionDialog';
+import { HoverPopup } from './HoverPopup';
 
 interface LookbackLedgerTableProps {
   ledger: SimulationResultRow[];
   inputs: AppStateInputs;
   onNavigateToActuals?: (year: number) => void;
 }
-
-/**
- * Hover popup rendered in a portal with fixed positioning so it can never be clipped by the
- * table's scroll container or the panel header. It attaches to its parent element, opens on
- * hover, and picks above/below placement from the space available in the viewport.
- */
-const HoverPopup: React.FC<{
-  align?: 'center' | 'right';
-  className?: string;
-  children: React.ReactNode;
-}> = ({ align = 'center', className = '', children }) => {
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const popupRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-
-  const reposition = useCallback(() => {
-    const host = anchorRef.current?.parentElement;
-    const popup = popupRef.current;
-    if (!host || !popup) return;
-    const rect = host.getBoundingClientRect();
-    const h = popup.offsetHeight;
-    const w = popup.offsetWidth;
-    const margin = 8;
-    const spaceBelow = window.innerHeight - rect.bottom - margin;
-    const spaceAbove = rect.top - margin;
-    const placeBelow = spaceBelow >= h || spaceBelow >= spaceAbove;
-    let top = placeBelow ? rect.bottom + margin : rect.top - margin - h;
-    top = Math.min(Math.max(top, margin), Math.max(margin, window.innerHeight - h - margin));
-    let left = align === 'right' ? rect.right - w : rect.left + rect.width / 2 - w / 2;
-    left = Math.min(Math.max(left, margin), Math.max(margin, window.innerWidth - w - margin));
-    setPos({ top, left });
-  }, [align]);
-
-  useEffect(() => {
-    const host = anchorRef.current?.parentElement;
-    if (!host) return;
-    const show = () => setOpen(true);
-    const hide = () => {
-      setOpen(false);
-      setPos(null);
-    };
-    host.addEventListener('mouseenter', show);
-    host.addEventListener('mouseleave', hide);
-    return () => {
-      host.removeEventListener('mouseenter', show);
-      host.removeEventListener('mouseleave', hide);
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    reposition();
-    window.addEventListener('scroll', reposition, true);
-    window.addEventListener('resize', reposition);
-    return () => {
-      window.removeEventListener('scroll', reposition, true);
-      window.removeEventListener('resize', reposition);
-    };
-  }, [open, reposition]);
-
-  return (
-    <>
-      <span ref={anchorRef} className="hidden" aria-hidden="true" />
-      {open &&
-        createPortal(
-          <div
-            ref={popupRef}
-            style={{
-              position: 'fixed',
-              top: pos?.top ?? 0,
-              left: pos?.left ?? 0,
-              visibility: pos ? 'visible' : 'hidden',
-            }}
-            className={`bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl z-[90] text-xs text-slate-300 pointer-events-none font-sans normal-case ${className}`}
-          >
-            {children}
-          </div>,
-          document.body
-        )}
-    </>
-  );
-};
 
 export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
   ledger,
@@ -129,17 +48,21 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
       const year = r.year;
       const magi = r.magi;
       
-      const cpiFactor = r.federalIndexFactor ?? r.cpiFactor;
-      // This year's MAGI is judged two years later using this year's filing status
+      // This year's MAGI is judged two years later (the premium year), against that year's tiers and
+      // using this year's filing status
       const isSingle = r.isSingleReturn;
-      const irmaaRules = getFederalRules(year).irmaaTiers;
-      const tiers = isSingle ? irmaaRules.single : irmaaRules.mfj;
+      const premiumYear = year + STATUTORY_IRMAA_LOOKBACK_YEARS;
+      const premiumCpiFactor =
+        ledger.find((row) => row.year === premiumYear)?.cpiFactor ??
+        r.cpiFactor * Math.pow(1 + inputs.growthAssumptions.cpiInflationRate, STATUTORY_IRMAA_LOOKBACK_YEARS);
+      const irmaaTierSet = getIrmaaTiersForRow({ year: premiumYear, cpiFactor: premiumCpiFactor }, inputs).tiers;
+      const tiers = isSingle ? irmaaTierSet.single : irmaaTierSet.mfj;
 
       // Find which tier the current MAGI falls into
       let currentTierIdx = 0;
       for (let i = tiers.length - 1; i >= 0; i--) {
         const prevTier = tiers[i - 1];
-        const prevLimit = prevTier ? indexedIrmaaLimit(prevTier, cpiFactor) : 0;
+        const prevLimit = prevTier ? prevTier.limit : 0;
         if (magi > prevLimit) {
           currentTierIdx = i;
           break;
@@ -148,7 +71,7 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
 
       if (currentTierIdx > 0) {
         const crossedTier = tiers[currentTierIdx - 1];
-        const cliffLimit = indexedIrmaaLimit(crossedTier, cpiFactor);
+        const cliffLimit = crossedTier.limit;
 
         const excess = magi - cliffLimit;
         if (excess > 0 && excess <= 5000) {
@@ -166,8 +89,8 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
           const monthlyDiff = (currentTier.partBSurcharge + currentTier.partDSurcharge) - 
                               (prevTier.partBSurcharge + prevTier.partDSurcharge);
           
-          const healthcareFactor = Math.pow(1 + inputs.growthAssumptions.healthcareInflationRate, year - simStartYear);
-          const penalty = monthlyDiff * 12 * numOnMedicare * healthcareFactor;
+          // Surcharges are already in premium-year dollars
+          const penalty = monthlyDiff * 12 * numOnMedicare;
 
           if (penalty > 0) {
             activeWarnings.push({
@@ -184,7 +107,7 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
     });
 
     return activeWarnings;
-  }, [ledger, inputs, simStartYear]);
+  }, [ledger, inputs]);
 
   return (
     <div className="glass-panel rounded-2xl p-3.5 space-y-3">
@@ -843,10 +766,8 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
                     {/* IRMAA Tier Reference Popup */}
                     {(() => {
                       const isSingle = r.irmaaUsesSingleTiers ?? r.isSingleReturn;
-                      const irmaaRules = getFederalRules(r.year).irmaaTiers;
-                      const tiers = isSingle ? irmaaRules.single : irmaaRules.mfj;
-                      const cpiFactor = r.federalIndexFactor ?? r.cpiFactor;
-                      const healthcareFactor = Math.pow(1 + inputs.growthAssumptions.healthcareInflationRate, r.year - simStartYear);
+                      const irmaaLookup = getIrmaaTiersForRow(r, inputs);
+                      const tiers = isSingle ? irmaaLookup.tiers.single : irmaaLookup.tiers.mfj;
                       return (
                         <HoverPopup align="right" className="w-[380px] whitespace-normal bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl p-4 shadow-2xl text-xs text-slate-300 pointer-events-none font-sans normal-case">
                           <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5 mb-2">
@@ -862,8 +783,8 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
                           <div className="space-y-0.5">
                             {tiers.map((tier) => {
                               const isActive = tier.tierNumber === r.surchargeTier;
-                              const inflatedLimit = tier.limit === Infinity ? null : indexedIrmaaLimit(tier, cpiFactor);
-                              const monthlySurcharge = (tier.partBSurcharge + tier.partDSurcharge) * healthcareFactor;
+                              const inflatedLimit = tier.limit === Infinity ? null : tier.limit;
+                              const monthlySurcharge = tier.partBSurcharge + tier.partDSurcharge;
                               return (
                                 <div
                                   key={tier.tierNumber}
@@ -887,7 +808,10 @@ export const LookbackLedgerTable: React.FC<LookbackLedgerTableProps> = ({
                             })}
                           </div>
                           <p className="text-[9px] text-slate-500 leading-relaxed border-t border-slate-800/40 pt-1.5 mt-2">
-                            MAGI limits inflated by CPI. Surcharges inflated by healthcare rate. Applied in {r.year} based on {lookbackYear} MAGI ({formatCurrency(r.magiTwoYearsAgo)}{r.isSSA44Applied ? ' via SSA-44 reset' : ''}).
+                            {irmaaLookup.isEstimate
+                              ? `Estimated from the published ${irmaaLookup.tableYear} table: MAGI limits inflated by CPI, surcharges by the healthcare rate.`
+                              : `Published ${irmaaLookup.tableYear} CMS table.`}{' '}
+                            Applied in {r.year} based on {lookbackYear} MAGI ({formatCurrency(r.magiTwoYearsAgo)}{r.isSSA44Applied ? ' via SSA-44 reset' : ''}).
                           </p>
                         </HoverPopup>
                       );

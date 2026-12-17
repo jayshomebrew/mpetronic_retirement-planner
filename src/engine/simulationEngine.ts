@@ -5,19 +5,54 @@ import {
   CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
   STATUTORY_NIIT_THRESHOLD_SINGLE,
   STATUTORY_NIIT_THRESHOLD_MFJ,
+  STATUTORY_MAX_TAXABLE_SS_PORTION,
+  STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ,
+  STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE,
+  STATUTORY_SS_BASE_AMOUNT_MFJ,
+  STATUTORY_SS_BASE_AMOUNT_SINGLE,
+  STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION,
+  STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE,
   getIRSUniformLifetimeFactor,
   getTargetPresetInfo,
+  getIrmaaPresetTargetMAGI,
   presetIndexFactor,
 } from './taxRates';
 import { calculateFederalDeduction, countAgedFilers } from './federalDeduction';
 import { splitRothConversion } from './rothConversionSplit';
-import { FederalIndexing, getFederalIndexing, indexedIrmaaLimit, getMedicareStandardAmounts } from './federalTaxRules';
+import {
+  FederalIndexing,
+  IrmaaTiersForYear,
+  getFederalIndexing,
+  getIrmaaTiersForYear,
+  getMedicareStandardAmounts,
+} from './federalTaxRules';
 import { calculateStateAndLocalTax, calculatePensionExclusion, getStateTaxProfile, resolveActiveJurisdiction } from './stateTaxRegistry';
 
 const TARGET_AGI_DEDUCTION_ITERATIONS = 12;
 // Payroll and plan limits are year-keyed in federalTaxRules.ts (payroll). Rates below are statutory.
 const OASDI_EMPLOYEE_RATE = 0.062;
 const MEDICARE_EMPLOYEE_RATE = 0.0145;
+
+/**
+ * IRMAA tiers in force for a ledger row's year, scaled exactly as the simulation scaled them. For code that
+ * shows or explains a row's tier and limits, so it agrees with the tier the simulation assigned.
+ * Healthcare inflation is compounded at the plan rate, so surcharges can differ slightly from the
+ * simulation when realized healthcare inflation was entered for past years. Limits are unaffected.
+ */
+export function getIrmaaTiersForRow(
+  row: { year: number; cpiFactor: number },
+  inputs: AppStateInputs
+): IrmaaTiersForYear {
+  const simStartYear = getSimulationStartYear(inputs);
+  const healthcareRate = inputs.growthAssumptions.healthcareInflationRate;
+  return getIrmaaTiersForYear(row.year, {
+    cpiFactor: row.cpiFactor,
+    healthcareFactor: Math.pow(1 + healthcareRate, row.year - simStartYear),
+    simStartYear,
+    cpiRate: inputs.growthAssumptions.cpiInflationRate,
+    healthcareRate,
+  });
+}
 
 // Helper to calculate Social Security benefit based on claiming age
 export function calculateSSBenefit(pia: number, claimingAge: number): number {
@@ -136,30 +171,32 @@ export function calculateTaxableSS(
   isSingle: boolean
 ): number {
   if (totalSS <= 0) return 0;
-  
-  const provisionalIncome = otherAGI + (totalSS * 0.5);
-  
+
+  const provisionalIncome = otherAGI + totalSS * STATUTORY_SS_PROVISIONAL_INCOME_BENEFIT_SHARE;
+  const { baseAmount, additionalAmount } = getSocialSecurityTaxabilityBases(isSingle);
+  const firstTierWidth = additionalAmount - baseAmount;
+  const firstTierShare = STATUTORY_SS_FIRST_TIER_TAXABLE_PORTION;
+
   let taxableSS = 0;
-  if (isSingle) {
-    if (provisionalIncome <= 25000) {
-      taxableSS = 0;
-    } else if (provisionalIncome <= 34000) {
-      taxableSS = Math.min(0.5 * totalSS, 0.5 * (provisionalIncome - 25000));
-    } else {
-      const base = Math.min(4500, 0.5 * Math.min(totalSS, 9000));
-      taxableSS = Math.min(0.85 * totalSS, base + 0.85 * (provisionalIncome - 34000));
-    }
+  if (provisionalIncome <= baseAmount) {
+    taxableSS = 0;
+  } else if (provisionalIncome <= additionalAmount) {
+    taxableSS = Math.min(firstTierShare * totalSS, firstTierShare * (provisionalIncome - baseAmount));
   } else {
-    if (provisionalIncome <= 32000) {
-      taxableSS = 0;
-    } else if (provisionalIncome <= 44000) {
-      taxableSS = Math.min(0.5 * totalSS, 0.5 * (provisionalIncome - 32000));
-    } else {
-      const base = Math.min(6000, 0.5 * Math.min(totalSS, 12000));
-      taxableSS = Math.min(0.85 * totalSS, base + 0.85 * (provisionalIncome - 44000));
-    }
+    const firstTierTaxable = Math.min(firstTierShare * firstTierWidth, firstTierShare * Math.min(totalSS, firstTierWidth));
+    taxableSS = Math.min(
+      STATUTORY_MAX_TAXABLE_SS_PORTION * totalSS,
+      firstTierTaxable + STATUTORY_MAX_TAXABLE_SS_PORTION * (provisionalIncome - additionalAmount)
+    );
   }
   return Math.max(0, taxableSS);
+}
+
+/** Provisional income levels where Social Security starts to be taxable, and where up to 85% becomes taxable. */
+export function getSocialSecurityTaxabilityBases(isSingle: boolean): { baseAmount: number; additionalAmount: number } {
+  return isSingle
+    ? { baseAmount: STATUTORY_SS_BASE_AMOUNT_SINGLE, additionalAmount: STATUTORY_SS_ADDITIONAL_AMOUNT_SINGLE }
+    : { baseAmount: STATUTORY_SS_BASE_AMOUNT_MFJ, additionalAmount: STATUTORY_SS_ADDITIONAL_AMOUNT_MFJ };
 }
 
 /**
@@ -1335,15 +1372,23 @@ export function runRetirementSimulation(
     const irmaaUsesSingleTiers = lookbackIndex >= 0
       ? (ledger[lookbackIndex].isSingleReturn ?? !!inputs.isSingleFiler)
       : !!inputs.isSingleFiler;
-    const irmaaTiers = irmaaUsesSingleTiers ? federal.rules.irmaaTiers.single : federal.rules.irmaaTiers.mfj;
-    // Tier limits are published for the premium year, so index them to this year (compared to year-2 MAGI)
+    // Tiers are for this (premium) year and compared to year-2 MAGI. A published table is used as is,
+    // and a year without one is estimated from the latest published table.
+    const irmaaTierSet = getIrmaaTiersForYear(year, {
+      cpiFactor,
+      healthcareFactor,
+      simStartYear,
+      cpiRate: inputs.growthAssumptions.cpiInflationRate,
+      healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+    }).tiers;
+    const irmaaTiers = irmaaUsesSingleTiers ? irmaaTierSet.single : irmaaTierSet.mfj;
     for (let i = irmaaTiers.length - 1; i >= 0; i--) {
       const prevTier = irmaaTiers[i - 1];
-      const prevLimit = prevTier ? indexedIrmaaLimit(prevTier, federal.indexFactor) : 0;
+      const prevLimit = prevTier ? prevTier.limit : 0;
       if (magiTwoYearsAgo > prevLimit) {
         surchargeTier = irmaaTiers[i].tierNumber;
-        const basePartB = irmaaTiers[i].partBSurcharge * healthcareFactor;
-        const basePartD = irmaaTiers[i].partDSurcharge * healthcareFactor;
+        const basePartB = irmaaTiers[i].partBSurcharge;
+        const basePartD = irmaaTiers[i].partDSurcharge;
         yourPartBSurcharge = basePartB;
         yourPartDSurcharge = basePartD;
         wifePartBSurcharge = basePartB;
@@ -1355,8 +1400,8 @@ export function runRetirementSimulation(
     if (actualRec?.surchargeTier !== undefined && actualRec?.surchargeTier !== null) {
       surchargeTier = actualRec.surchargeTier;
       const tierDef = irmaaTiers.find((t) => t.tierNumber === surchargeTier) || irmaaTiers[0];
-      const basePartB = tierDef.partBSurcharge * healthcareFactor;
-      const basePartD = tierDef.partDSurcharge * healthcareFactor;
+      const basePartB = tierDef.partBSurcharge;
+      const basePartD = tierDef.partDSurcharge;
       yourPartBSurcharge = basePartB;
       yourPartDSurcharge = basePartD;
       wifePartBSurcharge = basePartB;
@@ -1985,7 +2030,17 @@ export function runRetirementSimulation(
           targetAGI = targetTaxable + deductionAtAGI(targetAGI);
         }
       } else if (presetInfo) {
-        const targetMAGI = (isSingle ? presetInfo.singleBase : presetInfo.jointBase) * presetIndexFactor(presetInfo, cpiFactor, federal.indexFactor);
+        // An IRMAA tier preset aims at the limit in force when this MAGI is judged, two years on
+        const irmaaTargetMAGI = getIrmaaPresetTargetMAGI(presetInfo, {
+          year,
+          isSingle,
+          cpiFactor,
+          simStartYear,
+          cpiRate: inputs.growthAssumptions.cpiInflationRate,
+          healthcareRate: inputs.growthAssumptions.healthcareInflationRate,
+        });
+        const targetMAGI = irmaaTargetMAGI ??
+          (isSingle ? presetInfo.singleBase : presetInfo.jointBase) * presetIndexFactor(presetInfo, cpiFactor, federal.indexFactor);
         targetAGI = targetMAGI;
       } else {
         targetAGI = inputs.rothConversionTargetValue * cpiFactor;
