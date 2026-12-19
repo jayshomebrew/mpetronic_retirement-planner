@@ -12,7 +12,22 @@ export interface ExpenseCategory {
   createdAt: string;
 }
 
+/**
+ * Records that this expense was reviewed and is not a duplicate of another one. It applies only
+ * while both sides still have the date and amount they had when the pair was cleared.
+ */
+export interface NotDuplicateMark {
+  /** The other side: an expenseId, or `splitGroupId|date` for a split receipt. */
+  otherKey: string;
+  selfDate: string;
+  /** For a split receipt this is the receipt total. */
+  selfCents: number;
+  otherDate: string;
+  otherCents: number;
+}
+
 export interface ActualExpense {
+  notDuplicateOf?: NotDuplicateMark[];
   expenseId: string;
   catalogId: string; // Foreign key linking to catalog item definition
   category: string; // Category group (e.g. "Subscriptions", "Living")

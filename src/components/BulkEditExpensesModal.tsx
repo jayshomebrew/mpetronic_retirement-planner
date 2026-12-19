@@ -28,7 +28,17 @@ import {
   PlannerExpenseLineItem,
 } from '../shared/utils/plannerCategories';
 import { normalizeMerchant, batchSaveLearnedMerchantRules } from '../shared/utils/merchantMatcher';
-import { findPossibleDuplicates, POSSIBLE_DUPLICATE_DATE_WINDOW_DAYS } from '../utils/expenseSplit';
+import {
+  findPossibleDuplicates,
+  getDuplicateReview,
+  buildNotDuplicateUpdates,
+  toCents,
+  POSSIBLE_DUPLICATE_DATE_WINDOW_DAYS,
+  type DuplicatePair,
+  type DuplicateUnit,
+} from '../utils/expenseSplit';
+import { DuplicateReviewDialog } from './DuplicateReviewDialog';
+import { SplitBadge } from './SplitBadge';
 import { isReimbursableExpense } from '../shared/utils/reimbursableExpense';
 
 export interface BulkEditExpensesModalProps {
@@ -127,6 +137,9 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
   const [showDeleteConfirmModal, setShowDeleteConfirmModal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
+  /** The expense whose duplicate review dialog is open. */
+  const [reviewExpenseId, setReviewExpenseId] = useState<string | null>(null);
+
   // Load catalog definitions
   const refreshCatalog = useCallback(() => {
     const items = getPlannerExpenseCatalog();
@@ -177,6 +190,7 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
       loadExpenses();
       setSelectedIds(new Set());
       setFeedbackMessage(null);
+      setReviewExpenseId(null);
     }
   }, [isOpen, refreshCatalog, loadExpenses]);
 
@@ -239,6 +253,72 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
 
   // Possible duplicates among the loaded expenses (same amount, dates within the window)
   const possibleDuplicates = useMemo(() => findPossibleDuplicates(expenses), [expenses]);
+  // Receipt totals, keyed the way the duplicate check groups split rows
+  const splitReceipts = useMemo(() => {
+    const receipts = new Map<string, { cents: number; count: number }>();
+    for (const exp of expenses) {
+      if (!exp.splitGroupId) continue;
+      const key = `${exp.splitGroupId}|${exp.date}`;
+      const receipt = receipts.get(key) ?? { cents: 0, count: 0 };
+      receipt.cents += toCents(exp.amount);
+      receipt.count += 1;
+      receipts.set(key, receipt);
+    }
+    return receipts;
+  }, [expenses]);
+  const reviewedExpenseIds = useMemo(
+    () => new Set(possibleDuplicates.clearedPairs.flat().flatMap((unit) => unit.expenseIds)),
+    [possibleDuplicates]
+  );
+
+  // Duplicate review dialog, opened from a row's badge
+  const [isSavingReview, setIsSavingReview] = useState<boolean>(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const duplicateReview = useMemo(
+    () => (reviewExpenseId ? getDuplicateReview(possibleDuplicates, reviewExpenseId) : null),
+    [possibleDuplicates, reviewExpenseId]
+  );
+
+  const openDuplicateReview = (expenseId: string) => {
+    setReviewError(null);
+    setReviewExpenseId(expenseId);
+  };
+
+  const saveDuplicateReview = async (pairs: DuplicatePair[], action: 'clear' | 'undo') => {
+    setIsSavingReview(true);
+    setReviewError(null);
+    try {
+      const adapter = getStorageAdapter();
+      const batch = buildNotDuplicateUpdates(expenses, pairs, action);
+      if (adapter.updateExpensesBatch) {
+        await adapter.updateExpensesBatch(batch);
+      } else {
+        for (const item of batch) {
+          await adapter.updateExpense(item.id, item.updates);
+        }
+      }
+      // Applied in place rather than reloading, so the dialog and table do not flash
+      const savedMarks = new Map(batch.map((item) => [item.id, item.updates.notDuplicateOf]));
+      setExpenses((prev) =>
+        prev.map((exp) => {
+          const marks = savedMarks.get(exp.expenseId);
+          return marks ? { ...exp, notDuplicateOf: marks } : exp;
+        })
+      );
+    } catch (err: unknown) {
+      console.error('Failed to save duplicate review:', err);
+      setReviewError(err instanceof Error ? err.message : 'Failed to save. Please try again.');
+    } finally {
+      setIsSavingReview(false);
+    }
+  };
+
+  // Deleting from the dialog goes through the same confirmation as deleting from the table
+  const handleDeleteFromReview = (unit: DuplicateUnit) => {
+    setReviewExpenseId(null);
+    setSelectedIds(new Set(unit.expenseIds));
+    setShowDeleteConfirmModal(true);
+  };
 
   // Reactive filtering pipeline
   const filteredExpenses = useMemo(() => {
@@ -1073,13 +1153,41 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
                             Not counted
                           </span>
                         )}
-                        {duplicateInfo && (
-                          <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-semibold border border-amber-500/40">
+                        {exp.splitGroupId && (
+                          <span className="ml-2 inline-block align-middle">
+                            <SplitBadge
+                              totalCents={splitReceipts.get(`${exp.splitGroupId}|${exp.date}`)?.cents}
+                              rowCount={splitReceipts.get(`${exp.splitGroupId}|${exp.date}`)?.count}
+                            />
+                          </span>
+                        )}
+                        {duplicateInfo ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDuplicateReview(exp.expenseId);
+                            }}
+                            title="Review these possible duplicates"
+                            className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 text-[10px] font-semibold border border-amber-500/40 cursor-pointer"
+                          >
                             {duplicateInfo.daysApart === 0
                               ? 'Possible duplicate'
                               : `Possible duplicate (${duplicateInfo.daysApart} ${duplicateInfo.daysApart === 1 ? 'day' : 'days'} apart)`}
-                          </span>
-                        )}
+                          </button>
+                        ) : reviewedExpenseIds.has(exp.expenseId) ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDuplicateReview(exp.expenseId);
+                            }}
+                            title="Marked as not a duplicate. Click to review or undo."
+                            className="ml-2 inline-block px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 text-[10px] font-semibold border border-slate-700 cursor-pointer"
+                          >
+                            Reviewed
+                          </button>
+                        ) : null}
                       </td>
                       <td className="px-3.5 py-2.5 text-slate-300 max-w-xs truncate">
                         {exp.notes ? (
@@ -1538,6 +1646,20 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {duplicateReview && (
+        <DuplicateReviewDialog
+          review={duplicateReview}
+          expenses={expenses}
+          catalogItems={effectiveCatalogItems}
+          isSaving={isSavingReview}
+          error={reviewError}
+          onMarkNotDuplicates={(pairs) => saveDuplicateReview(pairs, 'clear')}
+          onUndo={(pairs) => saveDuplicateReview(pairs, 'undo')}
+          onDelete={handleDeleteFromReview}
+          onClose={() => setReviewExpenseId(null)}
+        />
       )}
 
       {/* Confirmation Delete Modal */}

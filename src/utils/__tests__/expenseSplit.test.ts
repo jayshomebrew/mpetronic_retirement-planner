@@ -6,11 +6,15 @@ import {
   withRemainderApplied,
   toDuplicateCandidates,
   findPossibleDuplicates,
+  getDuplicateReview,
+  buildNotDuplicateUpdates,
+  type DuplicatePair,
   POSSIBLE_DUPLICATE_DATE_WINDOW_DAYS,
   newSplitGroupId,
   hasInvalidAmount,
   type SplitBlockDraft,
 } from '../expenseSplit';
+import type { NotDuplicateMark } from '../../shared/types/expenses';
 
 const block = (key: string, amounts: string[]): SplitBlockDraft => ({ key, catalogId: key, amounts });
 
@@ -160,6 +164,154 @@ describe('findPossibleDuplicates', () => {
       row('bad2', 'not-a-date', 10, ''),
     ]);
     expect(result.groupCount).toBe(0);
+  });
+});
+
+describe('not-duplicate pairs', () => {
+  type Row = {
+    expenseId: string;
+    date: string;
+    amount: number;
+    createdAt: string;
+    splitGroupId?: string;
+    notDuplicateOf?: NotDuplicateMark[];
+  };
+  const row = (expenseId: string, date: string, splitGroupId?: string, amount = 42): Row => ({
+    expenseId,
+    date,
+    amount,
+    splitGroupId,
+    createdAt: `${date}T12:00:00Z`,
+  });
+  const apply = (rows: Row[], pairs: DuplicatePair[], action: 'clear' | 'undo'): Row[] => {
+    const updates = new Map(buildNotDuplicateUpdates(rows, pairs, action).map(u => [u.id, u.updates]));
+    return rows.map(r => ({ ...r, ...updates.get(r.expenseId) }));
+  };
+  const clearAll = (rows: Row[]) => apply(rows, findPossibleDuplicates(rows).openPairs, 'clear');
+  const flagged = (rows: Row[]) => [...findPossibleDuplicates(rows).byExpenseId.keys()].sort();
+
+  const a = row('a', '2026-12-10');
+  const b = row('b', '2026-12-12');
+  const clearedAB = () => clearAll([a, b]);
+
+  it('stops flagging a pair once it is cleared', () => {
+    expect(flagged([a, b])).toEqual(['a', 'b']);
+    const result = findPossibleDuplicates(clearedAB());
+    expect(result.byExpenseId.size).toBe(0);
+    expect(result.groupCount).toBe(0);
+    expect(result.clearedPairs).toHaveLength(1);
+  });
+
+  it('flags a new expense that matches both cleared expenses, keeping their pair cleared', () => {
+    const rows = [...clearedAB(), row('c', '2026-12-11')];
+    expect(flagged(rows)).toEqual(['a', 'b', 'c']);
+    const review = getDuplicateReview(findPossibleDuplicates(rows), 'c')!;
+    expect(review.openPairs.map(p => p.map(u => u.key).sort().join('-')).sort()).toEqual(['a-c', 'b-c']);
+    expect(review.clearedPairs.map(p => p.map(u => u.key).join('-'))).toEqual(['a-b']);
+  });
+
+  it('flags only the two expenses involved when the new one is near just one of them', () => {
+    expect(flagged([...clearedAB(), row('c', '2026-12-15')])).toEqual(['b', 'c']);
+  });
+
+  it('finds an open pair whose two sides are not neighbors in date order', () => {
+    const rows = [...clearedAB(), row('c', '2026-12-13')];
+    const open = findPossibleDuplicates(rows).openPairs.map(p => p.map(u => u.key).join('-'));
+    expect(open).toContain('a-c');
+  });
+
+  it('goes quiet again when the new expense is cleared against both, and flags a later one', () => {
+    const rows = clearAll([...clearedAB(), row('c', '2026-12-11')]);
+    expect(flagged(rows)).toEqual([]);
+    expect(flagged([...rows, row('d', '2026-12-15')])).toEqual(['b', 'd']);
+  });
+
+  it('flags the pair again after an undo, leaving empty mark lists', () => {
+    const cleared = clearedAB();
+    const undone = apply(cleared, findPossibleDuplicates(cleared).clearedPairs, 'undo');
+    expect(undone.map(r => r.notDuplicateOf)).toEqual([[], []]);
+    expect(flagged(undone)).toEqual(['a', 'b']);
+  });
+
+  it('undoes one pair without touching the others', () => {
+    const rows = clearAll([...clearedAB(), row('c', '2026-12-11')]);
+    const ab = findPossibleDuplicates(rows).clearedPairs.filter(p => p.map(u => u.key).sort().join('-') === 'a-b');
+    const result = findPossibleDuplicates(apply(rows, ab, 'undo'));
+    expect(result.openPairs).toHaveLength(1);
+    expect(result.clearedPairs).toHaveLength(2);
+  });
+
+  it('voids the clearance when a date changes', () => {
+    const rows = clearedAB().map(r => (r.expenseId === 'a' ? { ...r, date: '2026-12-11' } : r));
+    expect(flagged(rows)).toEqual(['a', 'b']);
+  });
+
+  it('voids the clearance when both amounts change to a new shared amount', () => {
+    expect(flagged(clearedAB().map(r => ({ ...r, amount: 50 })))).toEqual(['a', 'b']);
+  });
+
+  it('keeps the clearance when fields other than date and amount change', () => {
+    const rows = clearedAB().map(r => ({ ...r, notes: 'edited', category: 'Auto' }));
+    expect(flagged(rows)).toEqual([]);
+  });
+
+  it('counts a mark held by only one side', () => {
+    const [markedA] = clearedAB();
+    expect(flagged([markedA, b])).toEqual([]);
+  });
+
+  it('does not count a mark whose other side is gone', () => {
+    const [markedA] = clearedAB();
+    expect(flagged([markedA, row('z', '2026-12-11')])).toEqual(['a', 'z']);
+  });
+
+  it('keeps a mark against an expense that is not loaded when other pairs are saved', () => {
+    // Dec 31 / Jan 2 pair cleared with all years loaded, then edited with only one year loaded
+    const dec = row('dec', '2026-12-31');
+    const jan = row('jan', '2027-01-02');
+    const [markedDec, markedJan] = clearAll([dec, jan]);
+    const [savedDec] = clearAll([markedDec, row('c', '2026-12-30')]);
+    expect(savedDec.notDuplicateOf!.map(m => m.otherKey).sort()).toEqual(['c', 'jan']);
+    expect(flagged([savedDec, markedJan])).toEqual([]);
+  });
+
+  it('clears a split receipt as one unit and marks every row of it', () => {
+    const rows = clearAll([
+      row('split-1', '2026-12-10', 'g1', 12),
+      row('split-2', '2026-12-10', 'g1', 30),
+      row('whole', '2026-12-11'),
+    ]);
+    expect(rows.every(r => r.notDuplicateOf?.length === 1)).toBe(true);
+    expect(flagged(rows)).toEqual([]);
+    // Changing one row changes the receipt total, which is a different comparison
+    const edited = rows.map(r => (r.expenseId === 'whole' ? { ...r, amount: 43 } : r.expenseId === 'split-2' ? { ...r, amount: 31 } : r));
+    expect(flagged(edited)).toEqual(['split-1', 'split-2', 'whole']);
+  });
+
+  describe('suggested deletions', () => {
+    it('suggests nothing from a cleared pair', () => {
+      expect(findPossibleDuplicates(clearedAB()).extraExpenseIds).toEqual([]);
+    });
+
+    it('suggests nothing from a group that contains a cleared pair', () => {
+      const rows = [...clearedAB(), row('c', '2026-12-11')];
+      expect(findPossibleDuplicates(rows).extraExpenseIds).toEqual([]);
+    });
+
+    it('suggests nothing from a two-entry group when one of them was cleared against a third', () => {
+      const rows = [...clearedAB(), row('c', '2026-12-15')];
+      expect(findPossibleDuplicates(rows).byExpenseId.size).toBe(2);
+      expect(findPossibleDuplicates(rows).extraExpenseIds).toEqual([]);
+    });
+
+    it('still suggests extras in unrelated groups', () => {
+      const rows = [...clearedAB(), row('x', '2026-06-01'), row('y', '2026-06-02')];
+      expect(findPossibleDuplicates(rows).extraExpenseIds).toEqual(['y']);
+    });
+  });
+
+  it('has nothing to review for an expense with no pairs', () => {
+    expect(getDuplicateReview(findPossibleDuplicates([a]), 'a')).toBeNull();
   });
 });
 
