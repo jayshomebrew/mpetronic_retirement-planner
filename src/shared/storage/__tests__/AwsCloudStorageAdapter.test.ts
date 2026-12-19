@@ -386,6 +386,65 @@ describe('AwsCloudStorageAdapter', () => {
     });
   });
 
+  describe('not-duplicate marks', () => {
+    const marks = [
+      { otherKey: 'exp_b', selfDate: '2026-09-05', selfCents: 1200, otherDate: '2026-09-06', otherCents: 1200 },
+    ];
+    const row = (notDuplicateOf?: unknown) => ({
+      expenseId: 'exp_a',
+      date: '2026-09-05',
+      amount: 12,
+      categoryId: 'cat_misc_gifts',
+      categoryName: 'Miscellaneous - Gifts',
+      enteredBy: 'Mike',
+      notDuplicateOf,
+      updatedAt: '2030-01-01T00:00:00.000Z',
+    });
+    const respondWith = (expense: unknown) =>
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ expenses: [expense] }),
+      } as unknown as Response);
+    const seedLocalMarks = () =>
+      mockLocal.saveExpense({
+        ...row(marks),
+        syncStatus: 'SYNCED',
+        updatedAt: '2026-09-05T10:00:00.000Z',
+      } as never);
+    const localMarks = async () => (await mockLocal.getExpenseById('exp_a'))?.notDuplicateOf;
+
+    beforeEach(() => {
+      vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+      vi.spyOn(AuthService, 'getIdToken').mockResolvedValue('mock_token');
+    });
+
+    it('takes marks made on another device', async () => {
+      respondWith(row(marks));
+      await adapter.syncLatestExpensesFromCloud();
+      expect(await localMarks()).toEqual(marks);
+    });
+
+    it('keeps local marks when the cloud record has none', async () => {
+      await seedLocalMarks();
+      respondWith(row(null));
+      await adapter.syncLatestExpensesFromCloud();
+      expect(await localMarks()).toEqual(marks);
+    });
+
+    it('applies an undo from another device', async () => {
+      await seedLocalMarks();
+      respondWith(row([]));
+      await adapter.syncLatestExpensesFromCloud();
+      expect(await localMarks()).toEqual([]);
+    });
+
+    it('keeps marks on a full pull', async () => {
+      respondWith(row(marks));
+      await adapter.getAllExpensesFromCloud();
+      expect(await localMarks()).toEqual(marks);
+    });
+  });
+
   describe('getExpensesForDate', () => {
     const row = (id: string, date: string, syncStatus: 'SYNCED' | 'PENDING_SYNC' = 'SYNCED') => ({
       expenseId: id,

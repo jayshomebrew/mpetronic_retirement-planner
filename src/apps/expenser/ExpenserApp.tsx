@@ -32,7 +32,6 @@ import {
   Pencil,
   Check,
   Smartphone,
-  Split,
 } from 'lucide-react';
 import { getStorageAdapter, AwsCloudStorageAdapter, PlanSyncService } from '../../shared/storage';
 import { ActualExpense, ExpenseCategory } from '../../shared/types/expenses';
@@ -48,6 +47,7 @@ import {
   type SplitReceiptInitial,
   type SplitReceiptResult,
 } from '../../components/SplitReceiptDialog';
+import { SplitBadge } from '../../components/SplitBadge';
 import { decideExpenseCacheReset, EXPENSE_SCHEMA_VERSION } from '../../shared/storage/expenseCacheReset';
 import {
   clearLastExpenserSync,
@@ -2005,15 +2005,7 @@ export const ExpenserApp: React.FC = () => {
                                   Not counted
                                 </span>
                               )}
-                              {exp.splitGroupId && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                                  title="Part of a split receipt"
-                                >
-                                  <Split className="w-3 h-3" />
-                                  {splitTotal ? `$${fromCents(splitTotal.cents).toFixed(2)}` : null}
-                                </span>
-                              )}
+                              {exp.splitGroupId && <SplitBadge totalCents={splitTotal?.cents} />}
                               <span className="whitespace-nowrap shrink-0 text-sm font-semibold text-white">
                                 ${exp.amount.toFixed(2)}
                               </span>

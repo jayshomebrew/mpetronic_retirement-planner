@@ -373,10 +373,13 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
       }
 
       let preservedSplitGroupId: string | undefined;
+      let preservedNotDuplicateOf: ActualExpense['notDuplicateOf'];
       if (this.localAdapter.getExpenseById) {
         const localExisting = await this.localAdapter.getExpenseById(exp.expenseId);
-        // Keep a locally known split group when the cloud record predates split support
+        // Keep a locally known split group and not-duplicate marks when the cloud record has neither
+        // field. An empty marks array from the cloud is an undo and replaces the local marks.
         preservedSplitGroupId = localExisting?.splitGroupId;
+        preservedNotDuplicateOf = localExisting?.notDuplicateOf;
         if (localExisting) {
           if (localExisting.syncStatus === 'PENDING_SYNC') {
             continue;
@@ -395,6 +398,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
       await this.localAdapter.saveExpense({
         ...exp,
         splitGroupId: exp.splitGroupId ?? preservedSplitGroupId,
+        notDuplicateOf: exp.notDuplicateOf ?? preservedNotDuplicateOf,
         syncStatus: 'SYNCED',
       });
     }
@@ -500,6 +504,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
             notes: typeof item.notes === 'string' ? item.notes : undefined,
             tags: Array.isArray(item.tags) ? (item.tags as string[]) : undefined,
             splitGroupId: typeof item.splitGroupId === 'string' ? item.splitGroupId : undefined,
+            notDuplicateOf: Array.isArray(item.notDuplicateOf) ? (item.notDuplicateOf as ActualExpense['notDuplicateOf']) : undefined,
             createdAt: typeof item.createdAt === 'string' ? item.createdAt : undefined,
             updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
             syncStatus: 'SYNCED',

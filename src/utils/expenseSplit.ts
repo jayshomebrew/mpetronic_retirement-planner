@@ -1,4 +1,4 @@
-import type { ActualExpense } from '../shared/types/expenses';
+import type { ActualExpense, NotDuplicateMark } from '../shared/types/expenses';
 
 const CENTS_PER_DOLLAR = 100;
 const SPLIT_GROUP_ID_PREFIX = 'split_';
@@ -155,14 +155,41 @@ export interface PossibleDuplicates {
    */
   extraExpenseIds: string[];
   groupCount: number;
+  /** Same-amount pairs within the date window that have not been marked as not duplicates. */
+  openPairs: DuplicatePair[];
+  /** Same-amount pairs within the date window that the user marked as not duplicates. */
+  clearedPairs: DuplicatePair[];
 }
 
-interface DuplicateUnit {
+/** One side of a duplicate comparison: an ordinary expense, or a whole split receipt. */
+export interface DuplicateUnit {
+  /** The expenseId, or `splitGroupId|date` for a split receipt. */
+  key: string;
   expenseIds: string[];
   dayNumber: number;
   date: string;
   cents: number;
   createdAt: string;
+  /** Not-duplicate marks stored on any row of the unit, valid or not. */
+  marks: NotDuplicateMark[];
+}
+
+export type DuplicatePair = [DuplicateUnit, DuplicateUnit];
+
+function hasValidMark(self: DuplicateUnit, other: DuplicateUnit): boolean {
+  return self.marks.some(
+    mark =>
+      mark.otherKey === other.key &&
+      mark.selfDate === self.date &&
+      mark.selfCents === self.cents &&
+      mark.otherDate === other.date &&
+      mark.otherCents === other.cents
+  );
+}
+
+/** A mark on either side is enough, so a pair stays cleared if one row loses its marks. */
+export function isPairCleared(a: DuplicateUnit, b: DuplicateUnit): boolean {
+  return hasValidMark(a, b) || hasValidMark(b, a);
 }
 
 function toDayNumber(isoDate: string): number | null {
@@ -174,11 +201,14 @@ function toDayNumber(isoDate: string): number | null {
 /**
  * Finds stored expenses that may be duplicates of each other, using the import worksheet's rule
  * (same amount, split receipts counted once at the receipt total) with a date window, because a
- * hand-entered purchase and its bank posting can land on different days. Same-amount entries are
- * sorted by date and chained: an entry joins a group when it is within the window of the previous one.
+ * hand-entered purchase and its bank posting can land on different days. Every two same-amount
+ * entries within the window form a pair; pairs marked as not duplicates are set aside, and the
+ * remaining pairs are joined into groups (so a run of near-date repeats is one group).
  */
 export function findPossibleDuplicates(
-  expenses: Array<Pick<ActualExpense, 'expenseId' | 'date' | 'amount' | 'splitGroupId' | 'createdAt'>>,
+  expenses: Array<
+    Pick<ActualExpense, 'expenseId' | 'date' | 'amount' | 'splitGroupId' | 'createdAt' | 'notDuplicateOf'>
+  >,
   windowDays: number = POSSIBLE_DUPLICATE_DATE_WINDOW_DAYS
 ): PossibleDuplicates {
   const units: DuplicateUnit[] = [];
@@ -189,9 +219,10 @@ export function findPossibleDuplicates(
     if (dayNumber === null) continue;
     const cents = toCents(expense.amount);
     const createdAt = expense.createdAt || '';
+    const marks = expense.notDuplicateOf ?? [];
 
     if (!expense.splitGroupId) {
-      units.push({ expenseIds: [expense.expenseId], dayNumber, date: expense.date, cents, createdAt });
+      units.push({ key: expense.expenseId, expenseIds: [expense.expenseId], dayNumber, date: expense.date, cents, createdAt, marks });
       continue;
     }
     const key = `${expense.splitGroupId}|${expense.date}`;
@@ -199,9 +230,10 @@ export function findPossibleDuplicates(
     if (unit) {
       unit.expenseIds.push(expense.expenseId);
       unit.cents += cents;
+      unit.marks.push(...marks);
       if (createdAt < unit.createdAt) unit.createdAt = createdAt;
     } else {
-      splitUnits.set(key, { expenseIds: [expense.expenseId], dayNumber, date: expense.date, cents, createdAt });
+      splitUnits.set(key, { key, expenseIds: [expense.expenseId], dayNumber, date: expense.date, cents, createdAt, marks: [...marks] });
     }
   }
   units.push(...splitUnits.values());
@@ -216,6 +248,9 @@ export function findPossibleDuplicates(
 
   const byExpenseId = new Map<string, PossibleDuplicateInfo>();
   const extraExpenseIds: string[] = [];
+  const openPairs: DuplicatePair[] = [];
+  const clearedPairs: DuplicatePair[] = [];
+  const unitsWithClearedPair = new Set<DuplicateUnit>();
   let groupCount = 0;
 
   const recordGroup = (group: DuplicateUnit[]) => {
@@ -227,6 +262,9 @@ export function findPossibleDuplicates(
       for (const expenseId of unit.expenseIds) byExpenseId.set(expenseId, info);
     }
 
+    // Never suggest deleting anything from a group the user has partly marked as real
+    if (group.some(unit => unitsWithClearedPair.has(unit))) return;
+
     const isSameDay = daysApart === 0;
     if (!isSameDay && group.length > 2) return;
     // Keep the earliest-created entry (stable for ties, so the earlier-dated one wins)
@@ -237,17 +275,103 @@ export function findPossibleDuplicates(
   for (const sameAmount of unitsByCents.values()) {
     if (sameAmount.length < 2) continue;
     sameAmount.sort((a, b) => a.dayNumber - b.dayNumber);
-    let group: DuplicateUnit[] = [sameAmount[0]];
-    for (const unit of sameAmount.slice(1)) {
-      if (unit.dayNumber - group[group.length - 1].dayNumber <= windowDays) {
-        group.push(unit);
-      } else {
-        recordGroup(group);
-        group = [unit];
+
+    // All pairs within the window, not just neighbors: clearing A-B must not hide A-C
+    const componentOf = sameAmount.map((_, index) => index);
+    for (let i = 0; i < sameAmount.length; i++) {
+      for (let j = i + 1; j < sameAmount.length; j++) {
+        if (sameAmount[j].dayNumber - sameAmount[i].dayNumber > windowDays) break;
+        const pair: DuplicatePair = [sameAmount[i], sameAmount[j]];
+        if (isPairCleared(...pair)) {
+          clearedPairs.push(pair);
+          unitsWithClearedPair.add(pair[0]);
+          unitsWithClearedPair.add(pair[1]);
+          continue;
+        }
+        openPairs.push(pair);
+        const from = componentOf[j];
+        const to = componentOf[i];
+        if (from === to) continue;
+        for (let k = 0; k < componentOf.length; k++) {
+          if (componentOf[k] === from) componentOf[k] = to;
+        }
       }
     }
-    recordGroup(group);
+
+    const groups = new Map<number, DuplicateUnit[]>();
+    sameAmount.forEach((unit, index) => {
+      const group = groups.get(componentOf[index]);
+      if (group) group.push(unit);
+      else groups.set(componentOf[index], [unit]);
+    });
+    for (const group of groups.values()) recordGroup(group);
   }
 
-  return { byExpenseId, extraExpenseIds, groupCount };
+  return { byExpenseId, extraExpenseIds, groupCount, openPairs, clearedPairs };
+}
+
+export interface DuplicateReview {
+  /** Every unit connected to the reviewed expense, whether by an open or a cleared pair. */
+  units: DuplicateUnit[];
+  openPairs: DuplicatePair[];
+  clearedPairs: DuplicatePair[];
+}
+
+/** Collects what there is to review for one expense, or null if it is in no open or cleared pair. */
+export function getDuplicateReview(duplicates: PossibleDuplicates, expenseId: string): DuplicateReview | null {
+  const allPairs = [...duplicates.openPairs, ...duplicates.clearedPairs];
+  const start = allPairs.flat().find(unit => unit.expenseIds.includes(expenseId));
+  if (!start) return null;
+
+  const connected = new Set<DuplicateUnit>([start]);
+  let previousSize = 0;
+  while (connected.size !== previousSize) {
+    previousSize = connected.size;
+    for (const [a, b] of allPairs) {
+      if (connected.has(a) || connected.has(b)) {
+        connected.add(a);
+        connected.add(b);
+      }
+    }
+  }
+
+  return {
+    units: [...connected].sort((a, b) => a.dayNumber - b.dayNumber || a.createdAt.localeCompare(b.createdAt)),
+    openPairs: duplicates.openPairs.filter(([a]) => connected.has(a)),
+    clearedPairs: duplicates.clearedPairs.filter(([a]) => connected.has(a)),
+  };
+}
+
+/**
+ * Builds the expense updates that mark the given pairs as not duplicates ('clear') or remove that
+ * mark ('undo'), on every row of both sides. Marks against other expenses are kept as they are,
+ * including ones whose other side is not loaded (it may be in a year outside the current scope).
+ */
+export function buildNotDuplicateUpdates(
+  expenses: Array<Pick<ActualExpense, 'expenseId' | 'notDuplicateOf'>>,
+  pairs: DuplicatePair[],
+  action: 'clear' | 'undo'
+): Array<{ id: string; updates: { notDuplicateOf: NotDuplicateMark[] } }> {
+  const storedMarks = new Map(expenses.map(expense => [expense.expenseId, expense.notDuplicateOf ?? []]));
+  const nextMarks = new Map<string, NotDuplicateMark[]>();
+
+  for (const [a, b] of pairs) {
+    for (const [self, other] of [[a, b], [b, a]]) {
+      for (const id of self.expenseIds) {
+        const marks = (nextMarks.get(id) ?? storedMarks.get(id) ?? []).filter(mark => mark.otherKey !== other.key);
+        if (action === 'clear') {
+          marks.push({
+            otherKey: other.key,
+            selfDate: self.date,
+            selfCents: self.cents,
+            otherDate: other.date,
+            otherCents: other.cents,
+          });
+        }
+        nextMarks.set(id, marks);
+      }
+    }
+  }
+
+  return [...nextMarks].map(([id, notDuplicateOf]) => ({ id, updates: { notDuplicateOf } }));
 }
